@@ -238,3 +238,17 @@ exit
 .venv/bin/ctfos research status ACCEPTANCE
 .venv/bin/ctfos research verify ACCEPTANCE
 ```
+
+### 회귀 테스트
+
+Python 3.13에서 아래 집중 회귀 203개는 PASS였습니다.
+
+```sh
+.venv/bin/python -m unittest tests.test_config tests.test_models tests.test_research \
+  tests.test_research_dialogue tests.test_store tests.test_cli tests.test_doctor \
+  tests.test_background_supervisor tests.test_resources -q
+```
+
+`.venv/bin/python -m unittest discover -s tests -q` 전체 실행은 약 7분 경과 후
+기존 Pwn 상태 검증 테스트에서 중단했습니다. 전체 회귀 판정은 UNVERIFIED입니다.
+중단 지점과 실행 로그는 로컬 `.ctfos/phase2-acceptance-tests.log`에 남겼습니다.
