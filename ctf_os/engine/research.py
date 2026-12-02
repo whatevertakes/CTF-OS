@@ -47,7 +47,8 @@ def create(config: EngineConfig, name: str, source: Path, version: str) -> dict:
         raise ResearchError("source must be a real local directory without symlink components")
     directory = _directory(config, name)
     directory.mkdir(parents=True, exist_ok=True)
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         if (directory / "state.json").exists():
             raise ResearchError("research ID already exists")
         revision = subprocess.run(["git", "-C", str(source), "rev-parse", "HEAD"],
@@ -66,7 +67,8 @@ def create(config: EngineConfig, name: str, source: Path, version: str) -> dict:
 
 def inventory(config: EngineConfig, name: str) -> dict:
     directory = _directory(config, name)
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         state = _load(directory)
         source = Path(state["source"])
         directories: list[str] = []
@@ -98,7 +100,8 @@ def update(config: EngineConfig, name: str, kind: str, statement: str,
     if not statement.strip() or len(statement) > 10000:
         raise ResearchError("statement must be 1..10000 characters")
     directory = _directory(config, name)
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         state = _load(directory)
         if state["status"] != "open":
             raise ResearchError("research is closed")
@@ -133,7 +136,8 @@ def _process_start(pid: int) -> str | None:
 
 def recover(config: EngineConfig, name: str) -> dict:
     directory = _directory(config, name)
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         state = _load(directory)
         for record in state["runs"]:
             if record["status"] != "running":
@@ -171,7 +175,8 @@ def close(config: EngineConfig, name: str, review: str) -> dict:
     if not review.strip():
         raise ResearchError("human review is required")
     directory = _directory(config, name)
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         state = _load(directory)
         if state["status"] != "open":
             raise ResearchError("research is already closed")
@@ -199,11 +204,12 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
     directory = _directory(config, name)
     run_id = uuid.uuid4().hex[:12]
     run_dir = directory / "runs" / run_id
-    with FileLock(directory / ".lock"):
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
         state = _load(directory)
         if state["status"] != "open":
             raise ResearchError("research is closed")
-        run_dir.mkdir(parents=True)
+        (run_dir / "work").mkdir(parents=True)
         record = {"id": run_id, "status": "running", "command": command,
                   "started_at": utc_now(), "owner_pid": os.getpid(),
                   "owner_start": _process_start(os.getpid()),
@@ -213,11 +219,12 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         _save(directory, state)
     source = state["source"]
     cidfile = directory / f".container-{run_id}.id"
-    argv = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--network", "none", "--cpus",
+    argv = ["docker", "run", "--rm", "--pull", "never", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--cidfile", str(cidfile), "--network", "none", "--cpus",
             str(config.resources.tool_cpu_budget), "--memory",
             f"{config.resources.tool_memory_gib}g", "--pids-limit", "512",
             "--read-only", "--mount", f"type=bind,src={source},dst=/source,readonly",
-            "--mount", f"type=bind,src={run_dir},dst=/work", "-w", "/work",
+            "--mount", f"type=bind,src={run_dir / 'work'},dst=/work", "-w", "/work",
             config.runtime.image_digest, *command]
     output = run_dir / "stdout.bin"
     error = run_dir / "stderr.bin"
@@ -245,7 +252,8 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         cidfile.unlink(missing_ok=True)
         for path in (output, error):
             path.touch(exist_ok=True)
-        with FileLock(directory / ".lock"):
+        with FileLock(directory / ".lock") as lock:
+            lock.acquire()
             state = _load(directory)
             record = next(r for r in state["runs"] if r["id"] == run_id)
             record.update(status=outcome, exit_code=exit_code, finished_at=utc_now(),
