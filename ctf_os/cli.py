@@ -110,7 +110,7 @@ from ctf_os.storage import (
 )
 from ctf_os.store import StateStore, StateStoreError
 from ctf_os.store.atomic import atomic_write_text, strict_json_loads
-from ctf_os.engine import research
+from ctf_os.engine import research, research_dialogue
 from ctf_os.terminal import terminal_safe
 
 
@@ -853,6 +853,16 @@ def build_parser() -> argparse.ArgumentParser:
     research_ask = research_commands.add_parser("ask", help="one advisory Codex turn")
     research_ask.add_argument("name")
     research_ask.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
+    dialogue = research_commands.add_parser("dialogue", help="open or resume research conversation")
+    dialogue.add_argument("name")
+    dialogue.add_argument("session")
+    dialogue.add_argument("--role", choices=research_dialogue.ROLES)
+    dialogue.add_argument("--model")
+    dialogue.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
+    dialogue.add_argument("--share-context", required=True, action="store_true",
+                          help="approve sending bounded project excerpts to Codex")
+    dialogue_list = research_commands.add_parser("dialogues", help="show research conversation records")
+    dialogue_list.add_argument("name")
     research_create = research_commands.add_parser("create")
     research_create.add_argument("name")
     research_create.add_argument("source", type=Path)
@@ -2103,14 +2113,29 @@ def main(
                         text=True,
                         check=False,
                     ).returncode
-            if action == "create":
+            if action == "dialogue":
+                return research_dialogue.dialogue(
+                    config, args.name, args.session, role=args.role,
+                    model=args.model, effort=args.effort,
+                )
+            if action == "dialogues":
+                value = research_dialogue.conversations(config, args.name)
+            elif action == "create":
                 value = research.create(config, args.name, args.source, args.version)
             elif action in {"note", "hypothesis", "observation"}:
                 value = research.update(config, args.name, action, args.text,
                                         getattr(args, "run", None))
             elif action == "run":
-                command = args.argv[1:] if args.argv and args.argv[0] == "--" else args.argv
-                value = research.run(config, args.name, command, args.timeout)
+                command = args.argv
+                timeout = args.timeout
+                if command[:1] == ["--timeout"]:
+                    if len(command) < 3:
+                        raise CLIError("--timeout requires seconds followed by a command")
+                    timeout = int(command[1])
+                    command = command[2:]
+                if command[:1] == ["--"]:
+                    command = command[1:]
+                value = research.run(config, args.name, command, timeout)
             elif action == "status":
                 value = research.status(config, args.name)
             elif action == "verify":
@@ -3510,6 +3535,7 @@ def main(
         StorageError,
         ValueError,
         OSError,
+        subprocess.TimeoutExpired,
     ) as error:
         exit_code = error.exit_code if isinstance(error, CLIError) else 2
         print(f"오류: {terminal_safe(error)}", file=sys.stderr)
