@@ -64,6 +64,35 @@ def create(config: EngineConfig, name: str, source: Path, version: str) -> dict:
         return state
 
 
+def inventory(config: EngineConfig, name: str) -> dict:
+    directory = _directory(config, name)
+    with FileLock(directory / ".lock"):
+        state = _load(directory)
+        source = Path(state["source"])
+        directories: list[str] = []
+        documents: list[str] = []
+        file_count = 0
+        for base, names, files in os.walk(source, followlinks=False):
+            names[:] = sorted(n for n in names if n != ".git" and
+                              not (Path(base) / n).is_symlink())
+            relative = Path(base).relative_to(source)
+            directories.append(str(relative))
+            for filename in sorted(files):
+                path = Path(base) / filename
+                if path.is_symlink() or not path.is_file():
+                    continue
+                file_count += 1
+                if filename.lower().endswith((".md", ".rst", ".txt")) or filename.lower() in {"readme", "license"}:
+                    documents.append(str(path.relative_to(source)))
+                if file_count + len(directories) > 20000:
+                    raise ResearchError("source inventory exceeds 20000 entries")
+        result = {"at": utc_now(), "directories": directories,
+                  "documents": documents, "file_count": file_count}
+        state["inventory"] = result
+        _save(directory, state)
+        return result
+
+
 def update(config: EngineConfig, name: str, kind: str, statement: str,
            evidence: str | None = None) -> dict:
     if not statement.strip() or len(statement) > 10000:

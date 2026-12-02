@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctf_os.config import EngineConfig
-from ctf_os.research import ResearchError, close, create, run, status, update, verify
+from ctf_os.research import ResearchError, close, create, inventory, run, status, update, verify
 
 
 class ResearchTests(unittest.TestCase):
@@ -22,6 +22,9 @@ class ResearchTests(unittest.TestCase):
 
     def test_record_and_close_without_finding(self):
         create(self.config, "sample", self.source, "v1.0.0")
+        (self.source / "README.md").write_text("official local docs")
+        catalog = inventory(self.config, "sample")
+        self.assertIn("README.md", catalog["documents"])
         update(self.config, "sample", "note", "src/sample.c: entry point")
         update(self.config, "sample", "hypothesis", "input may overflow")
         with self.assertRaises(ResearchError):

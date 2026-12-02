@@ -859,6 +859,8 @@ def build_parser() -> argparse.ArgumentParser:
     research_run.add_argument("name")
     research_run.add_argument("--timeout", type=int, default=900)
     research_run.add_argument("argv", nargs=argparse.REMAINDER)
+    research_inventory = research_commands.add_parser("inventory")
+    research_inventory.add_argument("name")
     research_recover = research_commands.add_parser("recover")
     research_recover.add_argument("name")
     research_verify = research_commands.add_parser("verify")
@@ -2092,6 +2094,8 @@ def main(
                 value = research.verify(config, args.name)
             elif action == "recover":
                 value = research.recover(config, args.name)
+            elif action == "inventory":
+                value = research.inventory(config, args.name)
             else:
                 value = research.close(config, args.name, args.review)
             print(json.dumps(value, ensure_ascii=False, indent=2))

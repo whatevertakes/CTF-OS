@@ -8,10 +8,13 @@ This branch adds `ctfos research` as a separate local ledger. It does not use CT
 ctfos --root /path/to/workspace init
 ctfos --root /path/to/workspace pin-image
 ctfos --root /path/to/workspace research create libfoo /path/to/clean/libfoo --version v1.2.3
+ctfos --root /path/to/workspace research inventory libfoo
 ctfos --root /path/to/workspace research note libfoo 'src/parser.c: parser entry and call graph; see docs/format.md'
 ctfos --root /path/to/workspace research hypothesis libfoo 'A length check may be bypassed by a short header'
 ctfos --root /path/to/workspace research status libfoo
 ```
+
+`inventory` stores a bounded source directory and local documentation index in the ledger. Review official upstream documentation separately and record its exact URL/version as a note.
 
 Keep source under a local, approved path. Record official documentation URLs and exact document versions as notes; copy or cite relevant local document locations. The source is mounted read only at `/source`. It is never copied into `incoming/` or modified by the engine. Do not put credentials in notes, commands, source files, or output.
 
