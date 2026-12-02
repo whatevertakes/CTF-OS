@@ -42,3 +42,21 @@ A finding and responsible disclosure remain human decisions. Review affected ver
 ## Reused implementation and boundaries
 
 `ctfos` CLI, TOML configuration, pinned Docker image setting, atomic JSON writer, file lock, and resource settings are reused. Existing challenge state, context pack/archive, Fact/Hypothesis/Experiment records, run receipts, background supervisor, and CTF proof paths remain available for CTF work but are not wired into the new ledger. The research ledger is a small separate `state.json` owned by `ctf_os.engine.research`. Model-driven research orchestration and context packing are not implemented for this mode. Configure models via `[models]` in `.ctfos/engine.toml`; the research commands themselves make no model calls. Docker daemon and host kernel are trusted. There is no KVM integration, remote target access, disclosure workflow, or performance claim in this mode.
+
+## 모델과 추론 레벨 설정
+
+연구 질의의 공통 모델은 `.ctfos/engine.toml`의 다음 항목에서 지정합니다.
+
+```toml
+[research]
+model = "gpt-6-sol"
+```
+
+`research ask`는 표준 입력으로 받은 질문을 Codex에 한 번 전달합니다.
+각 터미널에서 `--effort`를 독립적으로 지정할 수 있으며, 생략하면 모델 기본값을 사용합니다.
+승인된 공개 자료만 입력하십시오. 이 명령의 응답은 터미널로 반환되며
+프로젝트 기록이나 재개 가능한 Live 세션으로 저장되지 않습니다.
+
+```sh
+printf '%s\n' '공개 프로젝트의 빌드 절차를 검토해 주세요.' | ctfos research ask libfoo --effort high
+```

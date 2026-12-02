@@ -8,7 +8,9 @@ import json
 import math
 import os
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,6 +21,8 @@ from ctf_os.benchmark import (
     BlindLivePromotionEvidence,
     evaluate_blind_live_promotion,
 )
+from ctf_os.codex.commands import research_turn_command
+from ctf_os.codex.contracts import ReasoningEffort
 from ctf_os.config import (
     ConfigError,
     default_config_text,
@@ -29,6 +33,7 @@ from ctf_os.contest_readiness import (
     challenge_diagnosis,
     contest_readiness,
 )
+from ctf_os.credential_safety import validate_metadata_credentials
 from ctf_os.doctor import collect_diagnostics
 from ctf_os.engine.challenge import (
     ChallengeEngine,
@@ -845,6 +850,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     research_parser = commands.add_parser("research", help="local OSS research ledger")
     research_commands = research_parser.add_subparsers(dest="research_command", required=True)
+    research_ask = research_commands.add_parser("ask", help="one advisory Codex turn")
+    research_ask.add_argument("name")
+    research_ask.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
     research_create = research_commands.add_parser("create")
     research_create.add_argument("name")
     research_create.add_argument("source", type=Path)
@@ -2080,6 +2088,21 @@ def main(
         config = load_config(workspace)
         if args.command == "research":
             action = args.research_command
+            if action == "ask":
+                research.status(config, args.name)
+                prompt = sys.stdin.read(8193)
+                if not prompt.strip() or len(prompt.encode("utf-8")) > 8192:
+                    raise CLIError("stdin prompt must be 1..8192 UTF-8 bytes")
+                validate_metadata_credentials(prompt)
+                effort = ReasoningEffort(args.effort) if args.effort else None
+                with tempfile.TemporaryDirectory(prefix="ctfos-research-") as isolated:
+                    return subprocess.run(
+                        research_turn_command(config.research_model, effort),
+                        cwd=isolated,
+                        input=prompt,
+                        text=True,
+                        check=False,
+                    ).returncode
             if action == "create":
                 value = research.create(config, args.name, args.source, args.version)
             elif action in {"note", "hypothesis", "observation"}:

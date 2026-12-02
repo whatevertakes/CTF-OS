@@ -94,6 +94,8 @@ class EngineConfig:
     resources: ResourceConfig = field(default_factory=ResourceConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
 
+    research_model: str = "gpt-6-sol"
+
     @property
     def state_root(self) -> Path:
         return self.workspace_root / CONFIG_DIRECTORY
@@ -282,13 +284,22 @@ def load_config(workspace_root: Path) -> EngineConfig:
             raise ConfigError(f"cannot read {path}: {error}") from error
         if not isinstance(document, dict):
             raise ConfigError("engine.toml must contain a TOML document")
-        allowed_sections = {"models", "resources", "runtime"}
+        allowed_sections = {"models", "resources", "runtime", "research"}
         unknown_sections = sorted(set(document) - allowed_sections)
         if unknown_sections:
             raise ConfigError(
                 "unknown engine.toml section(s): "
                 + ", ".join(unknown_sections)
             )
+
+        research_values = _section(document, "research")
+        research_model = research_values.get("model", config.research_model)
+        if (
+            set(research_values) - {"model"}
+            or not isinstance(research_model, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", research_model)
+        ):
+            raise ConfigError("[research] accepts only a valid model ID in model")
 
         model_values = _known_values(
             _section(document, "models"), config.models, "models"
@@ -314,6 +325,7 @@ def load_config(workspace_root: Path) -> EngineConfig:
         try:
             config = replace(
                 config,
+                research_model=research_model,
                 models=replace(config.models, **model_values),
                 resources=replace(config.resources, **resource_values),
                 runtime=replace(config.runtime, **runtime_values),
@@ -355,6 +367,9 @@ validator = "gpt-5.6-sol"
 evidence_auditor = "gpt-5.6-sol"
 captain_effort = "ultra"
 worker_effort = "max"
+
+[research]
+model = "gpt-6-sol"
 
 [resources]
 worker_slots_per_challenge = 3
