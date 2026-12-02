@@ -127,6 +127,41 @@ def status(config: EngineConfig, name: str) -> dict:
     return _load(_directory(config, name))
 
 
+PROJECT_RECORDS = ("notes", "hypotheses", "observations", "runs")
+MAX_PINS = 4
+
+
+def records(state: dict):
+    for section in PROJECT_RECORDS:
+        for entry in state.get(section, []):
+            yield section, entry
+
+
+def get_record(config: EngineConfig, name: str, record_id: str) -> dict:
+    for section, entry in records(status(config, name)):
+        if entry["id"] == record_id:
+            return {"section": section, "record": entry}
+    raise ResearchError("unknown project record ID")
+
+
+def pin_record(config: EngineConfig, name: str, record_id: str, *, remove: bool) -> list[str]:
+    directory = _directory(config, name)
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
+        state = _load(directory)
+        pins = state.setdefault("context_pins", [])
+        if remove and record_id in pins:
+            pins.remove(record_id)
+        elif not remove and record_id not in pins:
+            if not any(entry["id"] == record_id for _, entry in records(state)):
+                raise ResearchError("unknown project record ID")
+            if len(pins) >= MAX_PINS:
+                raise ResearchError(f"at most {MAX_PINS} project records can be pinned")
+            pins.append(record_id)
+        _save(directory, state)
+        return pins
+
+
 def _process_start(pid: int) -> str | None:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[19]

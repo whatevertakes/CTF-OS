@@ -865,6 +865,10 @@ def build_parser() -> argparse.ArgumentParser:
                           help="approve sending bounded project excerpts to Codex")
     dialogue_list = research_commands.add_parser("dialogues", help="show research conversation records")
     dialogue_list.add_argument("name")
+    for action in ("show-record", "pin-record", "unpin-record", "search"):
+        item = research_commands.add_parser(action)
+        item.add_argument("name")
+        item.add_argument("query")
     research_create = research_commands.add_parser("create")
     research_create.add_argument("name")
     research_create.add_argument("source", type=Path)
@@ -2148,6 +2152,13 @@ def main(
                 )
             if action == "dialogues":
                 value = research_dialogue.conversations(config, args.name)
+            elif action == "show-record":
+                value = research.get_record(config, args.name, args.query)
+            elif action in {"pin-record", "unpin-record"}:
+                value = research.pin_record(config, args.name, args.query, remove=action == "unpin-record")
+            elif action == "search":
+                value = [{"section": section, "record": entry} for section, entry in
+                         research_dialogue.search_records(research.status(config, args.name), args.query)[:20]]
             elif action == "create":
                 value = research.create(config, args.name, args.source, args.version)
             elif action in {"note", "hypothesis", "observation"}:

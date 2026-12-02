@@ -41,3 +41,30 @@ class ResearchDialogueTests(unittest.TestCase):
                     research_dialogue.dialogue(
                         config, "alpha", "main", role=None, model=None, effort=None,
                     )
+
+    def test_pinned_old_evidence_and_explicit_reference_after_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = EngineConfig(root)
+            research.create(config, "fixture", root, "v1")
+            old = research.update(config, "fixture", "note", "historic evidence indigo-417")
+            other = research.update(config, "fixture", "note", "separate reference")
+            for i in range(20):
+                research.update(config, "fixture", "note", f"recent record {i}")
+            research.pin_record(config, "fixture", old["id"], remove=False)
+            state = research.status(config, "fixture")
+            session = {"role": "review", "turns": [
+                {"id": f"turn-{i}", "question": "q", "answer": "x" * 800}
+                for i in range(40)
+            ]}
+            audit = {}
+            context = research_dialogue.build_context(
+                state, session, f"Compare @{other['id']}", audit=audit,
+            )
+            self.assertIn("historic evidence indigo-417", context)
+            self.assertEqual(audit["project_included"][old["id"]], "pinned")
+            self.assertEqual(audit["project_included"][other["id"]], "explicit")
+            self.assertIn("turn-0", audit["dialogue_excluded"])
+            self.assertEqual(len(state["notes"]), 22)
+            self.assertEqual(research.get_record(config, "fixture", old["id"])["record"], old)
+            self.assertEqual(research_dialogue.search_records(state, "indigo")[0][1], old)
