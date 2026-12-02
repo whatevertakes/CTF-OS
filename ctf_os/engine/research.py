@@ -17,7 +17,7 @@ from ctf_os.director.leases import LeaseBroker, LeaseError
 from ctf_os.director.resources import ResourceVector
 from ctf_os.models import utc_now
 from ctf_os.store.atomic import atomic_write_json, atomic_write_text, read_json
-from ctf_os.store.locks import FileLock, LockTimeout
+from ctf_os.store.locks import FileLock
 
 
 class ResearchError(ValueError):
@@ -172,27 +172,37 @@ def _process_start(pid: int) -> str | None:
         return None
 
 
-# One broker per local operator across workspaces. The capacity is an
-# admission ceiling, not a measured sustained hardware rating.
-HOST_CAPACITY = ResourceVector(cpu=8, memory_mib=18 * 1024, gpu=1)
+# Keep memory for host services while allowing the research pool to use every CPU.
+HOST_MEMORY_RESERVE_MIB = 2048
+
+
+def _memory_mib(field: str) -> int:
+    for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+        if line.startswith(field + ":"):
+            return int(line.split()[1]) // 1024
+    raise ResearchError(f"cannot determine host {field}")
+
+
+def host_capacity() -> ResourceVector:
+    return ResourceVector(
+        cpu=os.cpu_count() or 1,
+        memory_mib=max(0, _memory_mib("MemTotal") - HOST_MEMORY_RESERVE_MIB),
+        gpu=1,
+    )
 
 
 def _broker() -> LeaseBroker:
-    return LeaseBroker(Path.home() / ".local/state/wt-research-engine/leases", HOST_CAPACITY)
-
-
-def _memory_available_mib() -> int:
-    for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
-        if line.startswith("MemAvailable:"):
-            return int(line.split()[1]) // 1024
-    raise ResearchError("cannot determine available host memory")
+    return LeaseBroker(
+        Path.home() / ".local/state/wt-research-engine/leases", host_capacity(), resize_idle=True,
+    )
 
 
 def host_resources() -> dict:
     snapshot = _broker().status()
     return {"capacity": snapshot.capacity.as_dict(), "reserved": snapshot.used.as_dict(),
             "available": snapshot.available.as_dict(), "queued": snapshot.queued,
-            "observed_host": {"memory_available_mib": _memory_available_mib(),
+            "host_memory_reserve_mib": HOST_MEMORY_RESERVE_MIB,
+            "observed_host": {"memory_available_mib": _memory_mib("MemAvailable"),
                               "load_average": list(os.getloadavg())}}
 
 
@@ -273,7 +283,7 @@ def recover(config: EngineConfig, name: str) -> dict:
             if record["status"] != "running":
                 continue
             if record.get("owner_start") is None or _process_start(record["owner_pid"]) == record["owner_start"]:
-                raise ResearchError("run owner is active or cannot be safely identified")
+                continue  # Leave active or unverifiable parallel jobs untouched.
             run_dir = directory / "runs" / record["id"]
             # The Docker create client inherits the launch lock descriptor.
             # Recovery cannot race past a still-running create client.
@@ -334,28 +344,30 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def run(config: EngineConfig, name: str, command: list[str], timeout: int, *, gpu: bool = False) -> dict:
-    try:
-        with FileLock(config.state_root / "research" / ".execution.lock", timeout=0) as lock:
-            lock.acquire()
-            for state_file in (config.state_root / "research").glob("*/state.json"):
-                if any(item["status"] == "running" for item in _load(state_file.parent)["runs"]):
-                    raise ResearchError("a research run is active or needs recovery")
-            return _run_locked(config, name, command, timeout, gpu=gpu)
-    except LockTimeout as exc:
-        raise ResearchError("another research run owns the workspace execution slot") from exc
-
-
-def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: int, *, gpu: bool) -> dict:
-    if not command or timeout < 1 or timeout > 86400:
-        raise ResearchError("command and timeout (1..86400 seconds) required")
+def run(
+    config: EngineConfig, name: str, command: list[str], timeout: int | None,
+    *, gpu: bool = False, cpus: int | None = None, memory_gib: int | None = None,
+) -> dict:
+    if not command or (timeout is not None and timeout < 1):
+        raise ResearchError("command and a positive timeout (if specified) required")
+    if (cpus is not None and cpus < 1) or (memory_gib is not None and memory_gib < 1):
+        raise ResearchError("CPU and memory requests must be positive")
     if not config.research_image_digest:
         raise ResearchError("pin research.image_digest before running research")
     directory = _directory(config, name)
+    broker = _broker()
+    available = broker.status().available
+    memory_headroom = max(0, _memory_mib("MemAvailable") - HOST_MEMORY_RESERVE_MIB)
+    resources = ResourceVector(
+        cpu=cpus if cpus is not None else available.cpu,
+        memory_mib=(memory_gib * 1024 if memory_gib is not None
+                    else min(available.memory_mib, memory_headroom)),
+        gpu=int(gpu),
+    )
+    if resources.cpu == 0 or resources.memory_mib == 0:
+        raise ResearchError("host research budget unavailable; retry after an active job finishes")
     token = uuid.uuid4().hex
     run_id = token[:12]
-    resources = ResourceVector(cpu=config.resources.tool_cpu_budget,
-                               memory_mib=config.resources.tool_memory_gib * 1024, gpu=int(gpu))
     run_dir = directory / "runs" / run_id
     with FileLock(directory / ".lock") as lock:
         lock.acquire()
@@ -381,7 +393,7 @@ def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: in
             "--read-only", "--mount", f"type=bind,src={source},dst=/source,readonly",
             "--mount", f"type=bind,src={run_dir / 'work'},dst=/work", "-w", "/work"]
     if gpu:
-        argv.extend(("--gpus", "device=0"))
+        argv.extend(("--device", "nvidia.com/gpu=0"))
     argv.extend((config.research_image_digest, *command))
     output = run_dir / "stdout.bin"
     error = run_dir / "stderr.bin"
@@ -389,14 +401,13 @@ def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: in
     create_attempted = False
     exit_code, outcome = None, "interrupted"
     try:
-        broker = _broker()
         lease = broker.acquire(resources, timeout=0, owner=token, durable=True)
         if lease is None:
             outcome = "rejected"
             raise ResearchError("host research budget unavailable; retry after an active job finishes")
-        if _memory_available_mib() < broker.status().used.memory_mib + 2048:
+        if _memory_mib("MemAvailable") < resources.memory_mib + HOST_MEMORY_RESERVE_MIB:
             outcome = "rejected"
-            raise ResearchError("host available memory is below total reservations plus 2 GiB headroom")
+            raise ResearchError("host available memory is below requested memory plus 2 GiB headroom")
         with output.open("wb") as out, error.open("wb") as err:
             launch_fd = os.open(run_dir / ".launch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
             try:

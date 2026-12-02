@@ -883,8 +883,10 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("--run", required=True)
     research_run = research_commands.add_parser("run")
     research_run.add_argument("--gpu", action="store_true")
+    research_run.add_argument("--cpus", type=int)
+    research_run.add_argument("--memory-gib", type=int)
     research_run.add_argument("name")
-    research_run.add_argument("--timeout", type=int, default=900)
+    research_run.add_argument("--timeout", type=int)
     research_run.add_argument("argv", nargs=argparse.REMAINDER)
     research_inventory = research_commands.add_parser("inventory")
     research_inventory.add_argument("name")
@@ -2180,7 +2182,10 @@ def main(
                     command = command[2:]
                 if command[:1] == ["--"]:
                     command = command[1:]
-                value = research.run(config, args.name, command, timeout, gpu=args.gpu)
+                value = research.run(
+                    config, args.name, command, timeout, gpu=args.gpu,
+                    cpus=args.cpus, memory_gib=args.memory_gib,
+                )
                 print(json.dumps(value, ensure_ascii=False, indent=2))
                 return 0 if value["status"] == "passed" else 1
             elif action == "status":

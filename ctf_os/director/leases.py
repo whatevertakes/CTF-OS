@@ -245,7 +245,9 @@ class LeaseBroker:
         limits: ResourceLimits | ResourceVector | None = None,
         *,
         poll_interval: float = 0.05,
+        resize_idle: bool = False,
     ) -> None:
+        self._resize_idle = resize_idle
         self.root = root.expanduser().resolve()
         self.capacity = (
             limits.as_vector()
@@ -293,19 +295,20 @@ class LeaseBroker:
                     recorded = ResourceVector.from_mapping(value["capacity"])
                 except (KeyError, TypeError, ValueError) as error:
                     raise LeaseError("invalid persisted resource capacity") from error
-                if recorded != self.capacity:
+                if recorded == self.capacity:
+                    return
+                if (
+                    not self._resize_idle
+                    or any(self._leases_dir.iterdir())
+                    or any(self._queue_dir.iterdir())
+                ):
                     raise LeaseError(
-                        "resource capacity differs from the broker already "
-                        "using this root"
+                        "resource capacity differs from the active broker; drain jobs before resizing"
                     )
-            else:
-                self._atomic_json(
-                    self._capacity_path,
-                    {
-                        "schema_version": 1,
-                        "capacity": self.capacity.as_dict(),
-                    },
-                )
+            self._atomic_json(
+                self._capacity_path,
+                {"schema_version": 1, "capacity": self.capacity.as_dict()},
+            )
 
         self._with_mutex(initialize_capacity)
 
@@ -929,6 +932,10 @@ class LeaseBroker:
                     immediate_check_snapshot: bool = immediate_check,
                 ) -> Lease | None:
                     nonlocal ticket_created
+                    if self._resize_idle:
+                        persisted = self._load_json(self._capacity_path)
+                        if ResourceVector.from_mapping(persisted["capacity"]) != self.capacity:
+                            raise LeaseError("resource capacity changed; reopen the broker")
                     records = self._scan_live_locked()
                     if (
                         deadline is not None

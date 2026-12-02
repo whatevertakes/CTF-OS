@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctf_os.config import EngineConfig
-from ctf_os.director.leases import LeaseBroker
+from ctf_os.director.leases import LeaseBroker, LeaseError
 from ctf_os.director.resources import ResourceVector
-from ctf_os.engine.research import HOST_CAPACITY
+from ctf_os.engine.research import host_capacity
 from ctf_os.engine.research import ResearchError, close, create, inventory, run, status, update, verify
 
 
@@ -40,7 +40,7 @@ class ResearchTests(unittest.TestCase):
     def test_run_evidence_and_tamper(self):
         create(self.config, "sample", self.source, "v1.0.0")
         config = replace(self.config, research_image_digest="sha256:" + "a" * 64)
-        broker = LeaseBroker(self.root / "leases", HOST_CAPACITY)
+        broker = LeaseBroker(self.root / "leases", host_capacity())
         with (
             patch("ctf_os.engine.research._broker", return_value=broker),
             patch("ctf_os.engine.research.subprocess.run") as call,
@@ -51,7 +51,7 @@ class ResearchTests(unittest.TestCase):
                 subprocess.CompletedProcess([], 0),
                 subprocess.CompletedProcess([], 0, ""),
             ]
-            record = run(config, "sample", ["sh", "-c", "true"], 10)
+            record = run(config, "sample", ["sh", "-c", "true"], 10, cpus=1, memory_gib=1)
         argv = call.call_args_list[0].args[0]
         self.assertIn("none", argv)
         self.assertIn("readonly", argv[argv.index("--mount") + 1])
@@ -66,8 +66,8 @@ class ResearchTests(unittest.TestCase):
 
     def test_durable_gpu_reservation_survives_owner_detach(self):
         path = self.root / "leases"
-        first = LeaseBroker(path, HOST_CAPACITY)
-        second = LeaseBroker(path, HOST_CAPACITY)
+        first = LeaseBroker(path, host_capacity())
+        second = LeaseBroker(path, host_capacity())
         request = ResourceVector(cpu=1, memory_mib=256, gpu=1)
         lease = first.acquire(request, timeout=0, owner="fixture", durable=True)
         self.assertIsNotNone(lease)
@@ -78,6 +78,22 @@ class ResearchTests(unittest.TestCase):
         replacement = second.acquire(request, timeout=0)
         self.assertIsNotNone(replacement)
         replacement.release()
+
+
+    def test_idle_budget_resize_refuses_to_replace_live_reservations(self):
+        path = self.root / "leases"
+        small = ResourceVector(cpu=1, memory_mib=256)
+        large = ResourceVector(cpu=2, memory_mib=512)
+        old = LeaseBroker(path, small, resize_idle=True)
+        lease = old.acquire(small, timeout=0, durable=True)
+        self.assertIsNotNone(lease)
+        with self.assertRaises(LeaseError):
+            LeaseBroker(path, large, resize_idle=True)
+        lease.release()
+        current = LeaseBroker(path, large, resize_idle=True)
+        self.assertEqual(current.status().capacity, large)
+        with self.assertRaises(LeaseError):
+            old.acquire(small, timeout=0)
 
 
 if __name__ == "__main__":
