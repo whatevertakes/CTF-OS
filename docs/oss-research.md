@@ -252,3 +252,80 @@ Python 3.13에서 아래 집중 회귀 203개는 PASS였습니다.
 `.venv/bin/python -m unittest discover -s tests -q` 전체 실행은 약 7분 경과 후
 기존 Pwn 상태 검증 테스트에서 중단했습니다. 전체 회귀 판정은 UNVERIFIED입니다.
 중단 지점과 실행 로그는 로컬 `.ctfos/phase2-acceptance-tests.log`에 남겼습니다.
+
+## OSS 전용 수용 보완
+
+이 절은 위의 이전 수용 판정을 갱신합니다. OSS 연구 모드는 CTF managed
+readiness나 카테고리별 release acceptance를 수용 조건으로 사용하지 않습니다.
+
+### 오래된 기록을 다시 사용하는 방법
+
+```sh
+ctfos research search libfoo 'keyword'
+ctfos research show-record libfoo RECORD_ID
+ctfos research pin-record libfoo RECORD_ID
+ctfos research dialogue libfoo main --share-context
+# 대화 입력 예시: 이 관찰을 @RECORD_ID 와 비교해 주세요.
+ctfos research unpin-record libfoo RECORD_ID
+ctfos research dialogues libfoo
+```
+
+기록 ID는 검색 결과에서 복사합니다. 프로젝트당 최대 네 건을 고정할 수 있습니다.
+컨텍스트에서 고정 항목, 질문의 명시적 ID, 키워드 관련 항목, 최근 항목 순서로 선택합니다.
+프로젝트 기록 6,500바이트와 대화 이력 3,000바이트를 따로 배정하고 질문 JSONL은
+8,192바이트로 제한합니다. 고정·명시 항목이 배정을 넘으면 해당 질의를 거부합니다.
+바이트 제한은 입력 크기 관리에 사용하며 실제 사용량은 Codex가 보고한 토큰을 기록합니다.
+일부 텍스트는 발췌되어 `show-record`로 원문을 확인할 수 있습니다.
+포함·제외 ID와 포함 이유는 대화의 `context_selection`에 기록되며, 정확한 모델 입력은
+해시와 함께 별도 archive에 보존됩니다. 모델 응답은 주장으로 저장됩니다.
+실행 기록은 종료 코드와 증거 해시이며 관찰 노트는 그 실행에 대한 사람의 해석입니다.
+
+### 자원 및 복구
+
+```sh
+ctfos research resources
+ctfos research run libfoo --timeout 900 -- /bin/true
+ctfos research run --gpu libfoo --timeout 900 -- nvidia-smi
+ctfos research status libfoo
+ctfos research stop libfoo RUN_ID
+ctfos research recover libfoo
+ctfos research verify libfoo
+```
+
+동일 Linux 계정의 워크스페이스는 `~/.local/state/wt-research-engine/leases`를
+공유합니다. 기본 운영 상한은 CPU 8개 분량, RAM 18 GiB, GPU 작업 1개입니다.
+워크스페이스별 CPU·RAM 요청량은 `[resources]`의 `tool_cpu_budget`,
+`tool_memory_gib`로 낮출 수 있습니다. 요청 합계가 상한을 넘거나 즉시 예약할 수
+없으면 거부합니다. Linux `MemAvailable`이 전체 예약과 2 GiB 여유분을 합친 값보다
+작아도 거부합니다. 연구 컨테이너의 swap 한도는 0입니다.
+`research resources`의 예약량은 상한이며, `observed_host`는 현재 호스트의
+가용 메모리와 부하 평균입니다. 다른 Linux 계정과 엔진 외부 프로세스는 이 예약에
+참여하지 않으므로 CPU·GPU 동시 사용은 운영자가 조정해야 합니다.
+
+실행은 기록된 식별 라벨을 사용해 Docker 컨테이너를 먼저 생성하고, ID를
+저장한 뒤 내부 명령을 시작합니다. 실행 프로세스 사망 시 durable lease는 남고,
+`recover`는 생성 클라이언트의 잠금이 풀린 뒤 해당 라벨만 조회합니다.
+컨테이너 정리를 확인한 뒤 예약을 반환하고 출력 해시를 보존합니다.
+복구는 Docker에 접근 가능한 동일 계정에서 실행합니다. Docker 데몬 자체가
+재시작되거나 응답하지 않는 경우의 복구는 아래 검증 범위에 포함되지 않습니다.
+
+### 실제 실행 결과
+
+| 항목 | 판정 | 관측 |
+|---|---|---|
+| 고정 근거·재개 | PASS | 40개 응답·22개 노트 fixture에서 오래된 고정 근거, 명시 참조 및 선택 기록을 확인했습니다. 실제 GPT-6 Sol을 두 번 열어 `MAGENTA-772`를 재확인했습니다. 입력 8,846·9,047토큰, 캐시 입력 각 6,784토큰, 출력 18·8토큰, 추론 출력 8·0토큰이었습니다. |
+| 공통 자원 예약 | PASS | 별도 워크스페이스에서 두 번째 전체 예산 요청이 거부됐고 복구 뒤 실행됐습니다. cgroup은 CPU 8개 분량, RAM 18 GiB와 swap 0을 보고했습니다. GPU 슬롯 제외와 durable 예약 유지·회수는 broker fixture에서 확인했습니다. |
+| Docker 생성 후 ID 기록 전 강제 종료 | PASS | 실제 컨테이너를 생성한 Docker 클라이언트의 ID 전달을 멈춘 뒤 엔진에 SIGKILL을 보냈습니다. `recover`는 관련 컨테이너와 예약을 제거했고 같은 데몬의 무관한 컨테이너는 보존했습니다. 반복 복구의 상태 바이트는 동일했고 로그 해시도 검증됐습니다. |
+| 컨테이너 GPU 실행 | FAIL | Docker가 `failed to discover GPU vendor from CDI: no known GPU vendor found`를 반환했습니다. 실패 후 GPU 예약은 반환됐습니다. 호스트 GPU 전송에 대한 시험은 아래와 별개입니다. |
+| 개별 smoke 및 64초 혼합 부하 | PASS | 기존 개별 smoke에 이어 8개 OpenSSL SHA-256 작업, 8 GiB 메모리 작업, CUDA 장치 내 메모리 전송, 대역폭 제한 NVMe direct I/O를 함께 실행했습니다. |
+| 최대 지속 부하·throttling·부하 중 외부 SSH | UNVERIFIED | 제한 시간과 중단 기준을 적용한 혼합 시험입니다. 장시간 최대 지속 예산을 확정하지 않았습니다. |
+| OSS 및 공통 회귀 | PASS | Python 3.13에서 `tests.test_research tests.test_research_dialogue tests.test_resources tests.test_config` 65개 통과. CTF 전용 테스트는 수용 범위에서 제외했습니다. |
+
+혼합 부하는 64.3초 동안 31회 샘플링했습니다. CPU Tctl 최고 72.8°C,
+샘플 평균 CPU 클럭의 최고값 4,748 MHz, GPU 사용률 최고 100%, VRAM
+642 MiB, GPU 55°C·67.51 W·2,775 MHz였습니다. GPU 장치 내 전송은
+113.5 GiB/s였으며, NVMe 256 MiB rate-limited 시험은 읽기와 쓰기 각각
+64.5 MiB/s였습니다. 최소 가용 RAM은 약 21.0 GiB, swap 사용량과 OOM
+증분은 0이었습니다. 종료 후 VRAM은 2 MiB로 돌아왔고 커널 오류 조회에
+출력은 없었습니다. 시험 중단 기준은 CPU 80°C, GPU 75°C, 가용 RAM
+4 GiB 미만 또는 OOM 증가였습니다. 기존 운영 상한을 유지합니다.
