@@ -171,6 +171,7 @@ def recover(config: EngineConfig, name: str) -> dict:
     with FileLock(directory / ".lock") as lock:
         lock.acquire()
         state = _load(directory)
+        changed = False
         for record in state["runs"]:
             if record["status"] != "running":
                 continue
@@ -185,7 +186,9 @@ def recover(config: EngineConfig, name: str) -> dict:
                 record[f"{stream}_sha256"] = _hash_file(path)
                 record[f"{stream}_bytes"] = path.stat().st_size
             record.update(status="interrupted", finished_at=utc_now(), exit_code=None)
-        _save(directory, state)
+            changed = True
+        if changed:
+            _save(directory, state)
         return state
 
 
