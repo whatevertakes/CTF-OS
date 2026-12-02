@@ -60,3 +60,47 @@ model = "gpt-6-sol"
 ```sh
 printf '%s\n' '공개 프로젝트의 빌드 절차를 검토해 주세요.' | ctfos research ask libfoo --effort high
 ```
+
+## Phase 2 연구 대화
+
+`dialogue`는 사용자가 입력할 때마다 도구를 비활성화한 Codex 호출을 한 번 실행합니다.
+프로젝트와 대화 ID로 모델, 추론 레벨, 역할 및 지난 답변을 보존합니다.
+같은 ID로 다시 열면 최근 대화와 현재 프로젝트 기록을 가져옵니다.
+`--share-context`는 질문과 프로젝트 기록의 발췌를 모델에 전송하는 데 동의한다는 뜻입니다.
+공개 자료를 담은 프로젝트에서 사용하십시오.
+
+```sh
+ctfos research dialogue libfoo main --share-context --role captain --effort high
+# /exit를 입력하면 종료
+ctfos research dialogue libfoo main --share-context
+ctfos research dialogue libfoo independent --share-context --role review --effort medium
+ctfos research dialogues libfoo
+ctfos research status libfoo
+```
+
+`--role source`는 소스 설명에, `--role test`는 일반 빌드와 회귀 결과 검토에 사용합니다.
+모델을 바꾸려면 새 대화 ID에 `--model`을 지정합니다.
+Herdr에서는 프로젝트나 대화별로 터미널을 열고 같은 `--root`를 사용합니다.
+기존 Herdr 서버 프로세스가 Docker 그룹 변경 전에 시작됐다면 새 로그인에서 서버를 시작하고
+새 터미널에서 `id -nG`와 `docker info`로 확인합니다.
+
+프로젝트 JSON의 모델 답변은 `model_claimed`로 기록합니다. 로컬 명령의 종료 코드와
+증거 해시는 실행 기록에서 확인합니다. 컨텍스트의 항목별 생략 수와 입력 원문 해시는
+`dialogue-context/` 및 대화 기록에 보존합니다. 전체 CTF context pack은 flag, 목표,
+CTF 상태 모델에 결합되어 있어 연구 기록에는 동일한 JSONL 형식과 기존 archive 저장소를
+사용합니다. CTF Batch와 동일한 워크스페이스 내 provider limiter를 공유하며, 사용자가
+입력하는 동안에는 모델 호출 슬롯을 점유하지 않습니다.
+
+### 검증 현황
+
+| 항목 | 결과 |
+|---|---|
+| Python 환경 | uv 0.13.12, Python 3.13.18, `uv sync --frozen` 완료 |
+| 실제 모델 대화 | Codex 0.173.0, GPT-6 Sol에서 프로젝트 표식 참조, 종료 후 같은 ID 재개, 독립 검토 대화 확인 |
+| 상태 충돌 | 같은 대화 ID 잠금 테스트 및 병렬 노트 12건 보존 확인 |
+| Docker | 임시 Docker 그룹 셸과 로컬 Ubuntu 이미지 pin으로 네트워크 차단 fixture, 타임아웃, 증거 해시 확인 |
+| Doctor | Docker 및 pin은 확인. Ubuntu 이미지에 `ctf-capabilities`가 없어 CTF managed readiness 실패 |
+| 하드웨어 | 호스트 12 논리 CPU, RAM 30.96 GiB, RTX 4060 Ti 8188 MiB 인식, KVM 사용 가능. 컨테이너 GPU, 혼합 부하, 장시간 부하 미검증 |
+
+Codex 네이티브 Live 스레드 재개, 자동으로 계속되는 작업, Docker GPU 할당,
+durable background supervisor 연결, 강제 종료 뒤 컨테이너 복구는 미완료입니다.

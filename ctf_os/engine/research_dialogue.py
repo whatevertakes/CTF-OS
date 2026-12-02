@@ -41,6 +41,11 @@ def build_context(state: dict, session: dict, question: str) -> str:
         "Distinguish operator observations from verified output and model inferences. "
         "State uncertainty. Keep assistance defensive and advisory.",
     ) + _record("project", **{k: state.get(k) for k in ("id", "version", "git_commit", "status")})
+    inventory = state.get("inventory", {})
+    document_paths = [path[:160] for path in inventory.get("documents", [])[:12]]
+    if inventory:
+        header += _record("source_inventory", file_count=inventory.get("file_count"),
+                          documents=document_paths)
     sections = {
         "hypotheses": ("id", "text", "status"),
         "observations": ("id", "text", "run_id", "stdout_sha256", "stderr_sha256"),
@@ -67,7 +72,17 @@ def build_context(state: dict, session: dict, question: str) -> str:
 
 
 def conversations(config: EngineConfig, project: str) -> dict:
-    return research.status(config, project).get("dialogues", {})
+    directory = research._directory(config, project)
+    sessions = research.status(config, project).get("dialogues", {})
+    for name, session in sessions.items():
+        with FileLock(directory / f".dialogue-{name}.lock", timeout=0) as lock:
+            try:
+                lock.acquire()
+            except LockTimeout:
+                session["active"] = True
+            else:
+                session["active"] = False
+    return sessions
 
 
 def dialogue(config: EngineConfig, project: str, name: str, *, role: str | None,
