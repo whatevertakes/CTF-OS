@@ -1,5 +1,7 @@
 # CTF-OS
 
+OSS 연구용 로컬 기록 모드는 [사용 가이드](docs/oss-research.md)를 참조하십시오.
+
 CTF-OS는 사람이 고른 문제 하나를 Live 또는 Batch 모드로 푸는
 challenge-scoped Codex 엔진입니다. 대회 문제를 자동으로 고르는 스케줄러와
 CTF 사이트 자동 제출 기능은 없습니다.
