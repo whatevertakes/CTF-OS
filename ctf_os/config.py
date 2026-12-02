@@ -94,7 +94,6 @@ class EngineConfig:
     resources: ResourceConfig = field(default_factory=ResourceConfig)
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
 
-    research_model: str = "gpt-6-sol"
     research_image: str = "ubuntu:24.04"
     research_image_digest: str | None = None
 
@@ -295,13 +294,9 @@ def load_config(workspace_root: Path) -> EngineConfig:
             )
 
         research_values = _section(document, "research")
-        research_model = research_values.get("model", config.research_model)
-        if (
-            set(research_values) - {"model", "image", "image_digest"}
-            or not isinstance(research_model, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", research_model)
-        ):
-            raise ConfigError("invalid [research] keys or model ID")
+        # Older workspaces may retain this obsolete key; it has no effect.
+        if set(research_values) - {"model", "image", "image_digest"}:
+            raise ConfigError("invalid [research] keys")
         try:
             research_image = validate_image_name(research_values.get("image", config.research_image))
             research_digest = research_values.get("image_digest")
@@ -334,7 +329,6 @@ def load_config(workspace_root: Path) -> EngineConfig:
         try:
             config = replace(
                 config,
-                research_model=research_model,
                 research_image=research_image,
                 research_image_digest=research_digest,
                 models=replace(config.models, **model_values),
@@ -380,7 +374,6 @@ captain_effort = "ultra"
 worker_effort = "max"
 
 [research]
-model = "gpt-6-sol"
 image = "ubuntu:24.04"
 
 [resources]

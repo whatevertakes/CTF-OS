@@ -10,7 +10,6 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -21,7 +20,6 @@ from ctf_os.benchmark import (
     BlindLivePromotionEvidence,
     evaluate_blind_live_promotion,
 )
-from ctf_os.codex.commands import research_turn_command
 from ctf_os.codex.contracts import ReasoningEffort
 from ctf_os.config import (
     ConfigError,
@@ -851,20 +849,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     research_parser = commands.add_parser("research", help="local OSS research ledger")
     research_commands = research_parser.add_subparsers(dest="research_command", required=True)
-    research_ask = research_commands.add_parser("ask", help="one advisory Codex turn")
-    research_ask.add_argument("name")
-    research_ask.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
     research_commands.add_parser("pin-image", help="pin the local research image")
     research_commands.add_parser("resources", help="show host research reservations")
     research_commands.add_parser("doctor", help="check local research runtime readiness")
-    dialogue = research_commands.add_parser("dialogue", help="open or resume research conversation")
-    dialogue.add_argument("name")
-    dialogue.add_argument("session")
-    dialogue.add_argument("--role", choices=research_dialogue.ROLES)
-    dialogue.add_argument("--model")
-    dialogue.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
-    dialogue.add_argument("--share-context", required=True, action="store_true",
-                          help="approve sending bounded project excerpts to Codex")
     dialogue_list = research_commands.add_parser("dialogues", help="show research conversation records")
     dialogue_list.add_argument("name")
     for action in ("show-record", "pin-record", "unpin-record", "search"):
@@ -2138,26 +2125,6 @@ def main(
                     "local_image": image, "check": "local image pin",
                 }, ensure_ascii=False, indent=2))
                 return 0 if pinned else 2
-            if action == "ask":
-                research.status(config, args.name)
-                prompt = sys.stdin.read(8193)
-                if not prompt.strip() or len(prompt.encode("utf-8")) > 8192:
-                    raise CLIError("stdin prompt must be 1..8192 UTF-8 bytes")
-                validate_metadata_credentials(prompt)
-                effort = ReasoningEffort(args.effort) if args.effort else None
-                with tempfile.TemporaryDirectory(prefix="ctfos-research-") as isolated:
-                    return subprocess.run(
-                        research_turn_command(config.research_model, effort),
-                        cwd=isolated,
-                        input=prompt,
-                        text=True,
-                        check=False,
-                    ).returncode
-            if action == "dialogue":
-                return research_dialogue.dialogue(
-                    config, args.name, args.session, role=args.role,
-                    model=args.model, effort=args.effort,
-                )
             if action == "dialogues":
                 value = research_dialogue.conversations(config, args.name)
             elif action == "show-record":

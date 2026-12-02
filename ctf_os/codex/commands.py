@@ -111,19 +111,6 @@ def _isolated_tool_config_args(*, multi_agent: bool) -> list[str]:
     return arguments
 
 
-def research_turn_command(model: str, effort: ReasoningEffort | None) -> list[str]:
-    """Build one operator requested advisory turn with model tools disabled."""
-    argv = [
-        "codex", "exec", "--model", model, "--sandbox", "read-only",
-        "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
-        "--ephemeral", "--color", "never",
-    ]
-    argv.extend(_isolated_tool_config_args(multi_agent=False))
-    if effort is not None:
-        argv.extend(("-c", f'model_reasoning_effort="{effort.value}"'))
-    return [*argv, "-"]
-
-
 @dataclass(frozen=True)
 class BatchInvocation:
     run_id: str

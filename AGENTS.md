@@ -21,3 +21,10 @@
 - Preserve the existing `ctf_os.agent_tools` and `ctf-container` behavior while
   routing new functionality through the `ctfos` CLI.
 - Tests must not make model API calls or remote CTF requests.
+
+## OSS 연구와 Native Codex
+
+- 연구 세션은 이 저장소에서 `codex`로 시작하고 `codex resume`으로 재개한다.
+- 모든 세션에서 같은 절대 경로를 `ctfos --root <workspace>`에 지정한다. 프로젝트별 기록은 해당 workspace에 공유된다.
+- `.agents/skills/wt-research/SKILL.md`와 `docs/oss-research.md`를 따라 필요한 기록만 검색하고, 가설과 실험 결과를 구분한다.
+- 연구 대상 코드는 호스트에서 실행하지 않고 기존 Docker 연구 실행 경계와 권한 승인을 따른다.

@@ -1,6 +1,9 @@
 # CTF-OS
 
-OSS 연구용 로컬 기록 모드는 [사용 가이드](docs/oss-research.md)를 참조하십시오.
+OSS 연구는 Native Codex CLI에서 진행하며 프로젝트 기록과 Docker 실험은
+[한국어 운영 가이드](docs/oss-research.md)를 참조하십시오. 같은 저장소 root에서
+`codex -C "$PWD"`로 시작하고 `codex -C "$PWD" resume`으로 재개합니다.
+독립 세션도 같은 `ctfos --root` 경로의 기록을 공유합니다.
 
 CTF-OS는 사람이 고른 문제 하나를 Live 또는 Batch 모드로 푸는
 challenge-scoped Codex 엔진입니다. 대회 문제를 자동으로 고르는 스케줄러와
