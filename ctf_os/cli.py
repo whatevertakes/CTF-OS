@@ -105,6 +105,7 @@ from ctf_os.storage import (
 )
 from ctf_os.store import StateStore, StateStoreError
 from ctf_os.store.atomic import atomic_write_text, strict_json_loads
+from ctf_os import research
 from ctf_os.terminal import terminal_safe
 
 
@@ -841,6 +842,32 @@ def build_parser() -> argparse.ArgumentParser:
         help="workspace root (기본: 현재 디렉터리)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    research_parser = commands.add_parser("research", help="local OSS research ledger")
+    research_commands = research_parser.add_subparsers(dest="research_command", required=True)
+    research_create = research_commands.add_parser("create")
+    research_create.add_argument("name")
+    research_create.add_argument("source", type=Path)
+    research_create.add_argument("--version", required=True)
+    for research_kind in ("note", "hypothesis", "observation"):
+        item = research_commands.add_parser(research_kind)
+        item.add_argument("name")
+        item.add_argument("text")
+        if research_kind == "observation":
+            item.add_argument("--run", required=True)
+    research_run = research_commands.add_parser("run")
+    research_run.add_argument("name")
+    research_run.add_argument("--timeout", type=int, default=900)
+    research_run.add_argument("argv", nargs=argparse.REMAINDER)
+    research_recover = research_commands.add_parser("recover")
+    research_recover.add_argument("name")
+    research_verify = research_commands.add_parser("verify")
+    research_verify.add_argument("name")
+    research_status = research_commands.add_parser("status")
+    research_status.add_argument("name")
+    research_close = research_commands.add_parser("close")
+    research_close.add_argument("name")
+    research_close.add_argument("--review", required=True)
 
     commands.add_parser("init", help=".ctfos/engine.toml 기본 설정 생성")
     commands.add_parser(
@@ -2049,6 +2076,26 @@ def main(
             return _run_live_broker_command(args, live_client)
 
         config = load_config(workspace)
+        if args.command == "research":
+            action = args.research_command
+            if action == "create":
+                value = research.create(config, args.name, args.source, args.version)
+            elif action in {"note", "hypothesis", "observation"}:
+                value = research.update(config, args.name, action, args.text,
+                                        getattr(args, "run", None))
+            elif action == "run":
+                command = args.argv[1:] if args.argv and args.argv[0] == "--" else args.argv
+                value = research.run(config, args.name, command, args.timeout)
+            elif action == "status":
+                value = research.status(config, args.name)
+            elif action == "verify":
+                value = research.verify(config, args.name)
+            elif action == "recover":
+                value = research.recover(config, args.name)
+            else:
+                value = research.close(config, args.name, args.review)
+            print(json.dumps(value, ensure_ascii=False, indent=2))
+            return 0
         if args.command == "init":
             path = config.config_path
             if path.exists():
