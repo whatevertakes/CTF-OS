@@ -1,5 +1,6 @@
 """Offline research ledger regression tests."""
 
+import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
@@ -7,6 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctf_os.config import EngineConfig
+from ctf_os.director.leases import LeaseBroker
+from ctf_os.director.resources import ResourceVector
+from ctf_os.engine.research import HOST_CAPACITY
 from ctf_os.engine.research import ResearchError, close, create, inventory, run, status, update, verify
 
 
@@ -36,10 +40,19 @@ class ResearchTests(unittest.TestCase):
     def test_run_evidence_and_tamper(self):
         create(self.config, "sample", self.source, "v1.0.0")
         config = replace(self.config, research_image_digest="sha256:" + "a" * 64)
-        with patch("ctf_os.engine.research.subprocess.run") as call:
+        broker = LeaseBroker(self.root / "leases", HOST_CAPACITY)
+        with (
+            patch("ctf_os.engine.research._broker", return_value=broker),
+            patch("ctf_os.engine.research.subprocess.run") as call,
+        ):
             call.return_value.returncode = 0
+            call.side_effect = [
+                subprocess.CompletedProcess([], 0, "b" * 64),
+                subprocess.CompletedProcess([], 0),
+                subprocess.CompletedProcess([], 0, ""),
+            ]
             record = run(config, "sample", ["sh", "-c", "true"], 10)
-        argv = call.call_args.args[0]
+        argv = call.call_args_list[0].args[0]
         self.assertIn("none", argv)
         self.assertIn("readonly", argv[argv.index("--mount") + 1])
         self.assertEqual(record["status"], "passed")
@@ -49,6 +62,22 @@ class ResearchTests(unittest.TestCase):
         Path(record["stdout"]).write_text("changed")
         self.assertFalse(verify(config, "sample")["ok"])
         self.assertEqual(len(status(config, "sample")["runs"]), 1)
+
+
+    def test_durable_gpu_reservation_survives_owner_detach(self):
+        path = self.root / "leases"
+        first = LeaseBroker(path, HOST_CAPACITY)
+        second = LeaseBroker(path, HOST_CAPACITY)
+        request = ResourceVector(cpu=1, memory_mib=256, gpu=1)
+        lease = first.acquire(request, timeout=0, owner="fixture", durable=True)
+        self.assertIsNotNone(lease)
+        lease.retain_for_recovery()
+        self.assertIsNone(second.acquire(request, timeout=0))
+        self.assertEqual(second.status().used, request)
+        second.release_orphaned_durable(lease.lease_id, owner="fixture")
+        replacement = second.acquire(request, timeout=0)
+        self.assertIsNotNone(replacement)
+        replacement.release()
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -12,8 +13,10 @@ import uuid
 from pathlib import Path
 
 from ctf_os.config import EngineConfig
+from ctf_os.director.leases import LeaseBroker, LeaseError
+from ctf_os.director.resources import ResourceVector
 from ctf_os.models import utc_now
-from ctf_os.store.atomic import atomic_write_json, read_json
+from ctf_os.store.atomic import atomic_write_json, atomic_write_text, read_json
 from ctf_os.store.locks import FileLock, LockTimeout
 
 
@@ -169,19 +172,78 @@ def _process_start(pid: int) -> str | None:
         return None
 
 
+# One broker per local operator across workspaces. The capacity is an
+# admission ceiling, not a measured sustained hardware rating.
+HOST_CAPACITY = ResourceVector(cpu=8, memory_mib=18 * 1024, gpu=1)
+
+
+def _broker() -> LeaseBroker:
+    return LeaseBroker(Path.home() / ".local/state/wt-research-engine/leases", HOST_CAPACITY)
+
+
+def _memory_available_mib() -> int:
+    for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) // 1024
+    raise ResearchError("cannot determine available host memory")
+
+
+def host_resources() -> dict:
+    snapshot = _broker().status()
+    return {"capacity": snapshot.capacity.as_dict(), "reserved": snapshot.used.as_dict(),
+            "available": snapshot.available.as_dict(), "queued": snapshot.queued,
+            "observed_host": {"memory_available_mib": _memory_available_mib(),
+                              "load_average": list(os.getloadavg())}}
+
+
+def _remove_owned_container(record: dict, cidfile: Path) -> None:
+    token = record.get("container_token")
+    if token is None:
+        _remove_container(cidfile)
+        return
+    if not re.fullmatch(r"[a-f0-9]{32}", token):
+        raise ResearchError("invalid research container token")
+    containers = subprocess.run(
+        ["docker", "ps", "-aq", "--no-trunc", "--filter", f"label=wt.research.run={token}"],
+        capture_output=True, text=True, check=False, timeout=15,
+    )
+    if containers.returncode:
+        raise ResearchError("could not enumerate owned research containers")
+    containers = containers.stdout.split()
+    if len(containers) > 1 or any(not re.fullmatch(r"[a-f0-9]{64}", cid) for cid in containers):
+        raise ResearchError("ambiguous research container ownership")
+    if containers:
+        _remove_container_id(containers[0])
+    cidfile.unlink(missing_ok=True)
+
+
+def _release_orphan(record: dict) -> None:
+    owner = record.get("container_token")
+    if owner is None:
+        return
+    broker = _broker()
+    for lease in broker.status().leases:
+        if lease.owner == owner:
+            broker.release_orphaned_durable(lease.lease_id, owner=owner, missing_ok=True)
+
+
 def _remove_container(cidfile: Path) -> None:
     if not cidfile.exists():
         return
     container_id = cidfile.read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[a-f0-9]{64}", container_id):
         raise ResearchError("invalid research container ID")
+    _remove_container_id(container_id)
+    cidfile.unlink(missing_ok=True)
+
+
+def _remove_container_id(container_id: str) -> None:
     result = subprocess.run(
         ["docker", "rm", "-f", container_id], capture_output=True, text=True,
         timeout=15, check=False,
     )
     if result.returncode and "No such container:" not in result.stderr:
         raise ResearchError("could not confirm research container removal")
-    cidfile.unlink(missing_ok=True)
 
 
 def stop(config: EngineConfig, name: str, run_id: str) -> dict:
@@ -195,7 +257,7 @@ def stop(config: EngineConfig, name: str, run_id: str) -> dict:
         cidfile = directory / f".container-{run_id}.id"
         if not cidfile.is_file():
             raise ResearchError("container ID not published; retry after launch")
-        _remove_container(cidfile)
+        _remove_owned_container(run, cidfile)
         run["stop_requested"] = True
         _save(directory, state)
         return run
@@ -212,8 +274,13 @@ def recover(config: EngineConfig, name: str) -> dict:
                 continue
             if record.get("owner_start") is None or _process_start(record["owner_pid"]) == record["owner_start"]:
                 raise ResearchError("run owner is active or cannot be safely identified")
-            _remove_container(directory / f'.container-{record["id"]}.id')
             run_dir = directory / "runs" / record["id"]
+            # The Docker create client inherits the launch lock descriptor.
+            # Recovery cannot race past a still-running create client.
+            with FileLock(run_dir / ".launch.lock", timeout=15) as launch:
+                launch.acquire()
+                _remove_owned_container(record, directory / f'.container-{record["id"]}.id')
+            _release_orphan(record)
             for stream in ("stdout", "stderr"):
                 path = run_dir / f"{stream}.bin"
                 path.touch(exist_ok=True)
@@ -267,25 +334,28 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> dict:
+def run(config: EngineConfig, name: str, command: list[str], timeout: int, *, gpu: bool = False) -> dict:
     try:
         with FileLock(config.state_root / "research" / ".execution.lock", timeout=0) as lock:
             lock.acquire()
             for state_file in (config.state_root / "research").glob("*/state.json"):
                 if any(item["status"] == "running" for item in _load(state_file.parent)["runs"]):
                     raise ResearchError("a research run is active or needs recovery")
-            return _run_locked(config, name, command, timeout)
+            return _run_locked(config, name, command, timeout, gpu=gpu)
     except LockTimeout as exc:
         raise ResearchError("another research run owns the workspace execution slot") from exc
 
 
-def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: int) -> dict:
+def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: int, *, gpu: bool) -> dict:
     if not command or timeout < 1 or timeout > 86400:
         raise ResearchError("command and timeout (1..86400 seconds) required")
     if not config.research_image_digest:
         raise ResearchError("pin research.image_digest before running research")
     directory = _directory(config, name)
-    run_id = uuid.uuid4().hex[:12]
+    token = uuid.uuid4().hex
+    run_id = token[:12]
+    resources = ResourceVector(cpu=config.resources.tool_cpu_budget,
+                               memory_mib=config.resources.tool_memory_gib * 1024, gpu=int(gpu))
     run_dir = directory / "runs" / run_id
     with FileLock(directory / ".lock") as lock:
         lock.acquire()
@@ -297,39 +367,78 @@ def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: in
                   "started_at": utc_now(), "owner_pid": os.getpid(),
                   "owner_start": _process_start(os.getpid()),
                   "image": config.research_image_digest,
+                  "container_token": token, "allocation": resources.as_dict(),
                   "timeout_seconds": timeout}
         state["runs"].append(record)
         _save(directory, state)
     source = state["source"]
     cidfile = directory / f".container-{run_id}.id"
-    argv = ["docker", "run", "--rm", "--pull", "never", "--cap-drop", "ALL",
-            "--security-opt", "no-new-privileges", "--cidfile", str(cidfile), "--network", "none", "--cpus",
-            str(config.resources.tool_cpu_budget), "--memory",
-            f"{config.resources.tool_memory_gib}g", "--pids-limit", "512",
+    argv = ["docker", "create", "--pull", "never", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--network", "none",
+            "--label", f"wt.research.run={token}", "--cpus", str(resources.cpu),
+            "--memory", f"{resources.memory_mib}m", "--memory-swap", f"{resources.memory_mib}m",
+            "--pids-limit", "512",
             "--read-only", "--mount", f"type=bind,src={source},dst=/source,readonly",
-            "--mount", f"type=bind,src={run_dir / 'work'},dst=/work", "-w", "/work",
-            config.research_image_digest, *command]
+            "--mount", f"type=bind,src={run_dir / 'work'},dst=/work", "-w", "/work"]
+    if gpu:
+        argv.extend(("--gpus", "device=0"))
+    argv.extend((config.research_image_digest, *command))
     output = run_dir / "stdout.bin"
     error = run_dir / "stderr.bin"
+    lease = None
+    create_attempted = False
+    exit_code, outcome = None, "interrupted"
     try:
+        broker = _broker()
+        lease = broker.acquire(resources, timeout=0, owner=token, durable=True)
+        if lease is None:
+            outcome = "rejected"
+            raise ResearchError("host research budget unavailable; retry after an active job finishes")
+        if _memory_available_mib() < broker.status().used.memory_mib + 2048:
+            outcome = "rejected"
+            raise ResearchError("host available memory is below total reservations plus 2 GiB headroom")
         with output.open("wb") as out, error.open("wb") as err:
-            result = subprocess.run(argv, stdout=out, stderr=err, timeout=timeout,
-                                    check=False, preexec_fn=_limit_output)
+            launch_fd = os.open(run_dir / ".launch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(launch_fd, fcntl.LOCK_EX)
+                create_attempted = True
+                created = subprocess.run(
+                    argv, stdout=subprocess.PIPE, stderr=err, timeout=30, text=True,
+                    check=True, pass_fds=(launch_fd,),
+                )
+            finally:
+                # Do not explicitly unlock. A surviving Docker client owns this
+                # same open file description until it leaves the create phase.
+                os.close(launch_fd)
+            container_id = created.stdout.strip()
+            if not re.fullmatch(r"[a-f0-9]{64}", container_id):
+                raise ResearchError("Docker did not return a valid container ID")
+            atomic_write_text(cidfile, container_id + "\n", mode=0o600)
+            result = subprocess.run(["docker", "start", "-a", container_id], stdout=out,
+                                    stderr=err, timeout=timeout, check=False, preexec_fn=_limit_output)
         exit_code = result.returncode
         outcome = "passed" if exit_code == 0 else "failed"
     except subprocess.TimeoutExpired:
-        exit_code, outcome = None, "timed_out"
-    except BaseException:
-        exit_code, outcome = None, "interrupted"
-        raise
+        outcome = "timed_out"
+    except (subprocess.CalledProcessError, LeaseError) as exc:
+        outcome = "failed"
+        raise ResearchError("research container or reservation failed") from exc
     finally:
         for path in (output, error):
             path.touch(exist_ok=True)
         with FileLock(directory / ".lock") as lock:
             lock.acquire()
             state = _load(directory)
-            _remove_container(cidfile)
             record = next(r for r in state["runs"] if r["id"] == run_id)
+            if create_attempted:
+                try:
+                    _remove_owned_container(record, cidfile)
+                except BaseException:
+                    if lease is not None:
+                        lease.retain_for_recovery()
+                    raise
+            if lease is not None:
+                lease.release()
             if record.get("stop_requested") and outcome != "passed":
                 outcome = "interrupted"
             record.update(status=outcome, exit_code=exit_code, finished_at=utc_now(),

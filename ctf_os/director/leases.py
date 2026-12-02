@@ -181,6 +181,13 @@ class Lease:
     def release(self) -> None:
         self._broker.release(self)
 
+    def retain_for_recovery(self) -> None:
+        """Drop the live descriptor and keep a durable reservation on disk."""
+        if self._released or not self.record.durable:
+            raise LeaseOwnershipError("only an active durable lease can be retained")
+        self._released = True
+        os.close(self._fd)
+
     def __enter__(self) -> Lease:
         if self._released:
             raise LeaseOwnershipError("cannot re-enter a released lease")

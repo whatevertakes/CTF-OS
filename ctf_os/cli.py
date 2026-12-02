@@ -34,6 +34,7 @@ from ctf_os.contest_readiness import (
     contest_readiness,
 )
 from ctf_os.credential_safety import validate_metadata_credentials
+from ctf_os.director.leases import LeaseError
 from ctf_os.doctor import collect_diagnostics
 from ctf_os.engine.challenge import (
     ChallengeEngine,
@@ -854,6 +855,7 @@ def build_parser() -> argparse.ArgumentParser:
     research_ask.add_argument("name")
     research_ask.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
     research_commands.add_parser("pin-image", help="pin the local research image")
+    research_commands.add_parser("resources", help="show host research reservations")
     research_commands.add_parser("doctor", help="check local research runtime readiness")
     dialogue = research_commands.add_parser("dialogue", help="open or resume research conversation")
     dialogue.add_argument("name")
@@ -880,6 +882,7 @@ def build_parser() -> argparse.ArgumentParser:
         if research_kind == "observation":
             item.add_argument("--run", required=True)
     research_run = research_commands.add_parser("run")
+    research_run.add_argument("--gpu", action="store_true")
     research_run.add_argument("name")
     research_run.add_argument("--timeout", type=int, default=900)
     research_run.add_argument("argv", nargs=argparse.REMAINDER)
@@ -2119,6 +2122,9 @@ def main(
                     atomic_write_text(config.config_path, updated, mode=0o600)
                 print(image["id"])
                 return 0
+            if action == "resources":
+                print(json.dumps(research.host_resources(), indent=2))
+                return 0
             if action == "doctor":
                 image = inspect_local_image(config.research_image)
                 pinned = bool(config.research_image_digest) and (
@@ -2174,7 +2180,9 @@ def main(
                     command = command[2:]
                 if command[:1] == ["--"]:
                     command = command[1:]
-                value = research.run(config, args.name, command, timeout)
+                value = research.run(config, args.name, command, timeout, gpu=args.gpu)
+                print(json.dumps(value, ensure_ascii=False, indent=2))
+                return 0 if value["status"] == "passed" else 1
             elif action == "status":
                 value = research.status(config, args.name)
             elif action == "verify":
@@ -3571,6 +3579,7 @@ def main(
         StateStoreError,
         KnowledgeError,
         LiveBrokerError,
+        LeaseError,
         SandboxError,
         MigrationError,
         StorageError,
