@@ -6,7 +6,7 @@ This branch adds `ctfos research` as a separate local ledger. It does not use CT
 
 ```sh
 ctfos --root /path/to/workspace init
-ctfos --root /path/to/workspace pin-image
+ctfos --root /path/to/workspace research pin-image
 ctfos --root /path/to/workspace research create libfoo /path/to/clean/libfoo --version v1.2.3
 ctfos --root /path/to/workspace research inventory libfoo
 ctfos --root /path/to/workspace research note libfoo 'src/parser.c: parser entry and call graph; see docs/format.md'
@@ -20,7 +20,7 @@ Keep source under a local, approved path. Record official documentation URLs and
 
 ## Build and test
 
-The runtime image must be pinned in `.ctfos/engine.toml`. Commands run in Docker with `--network none`, a read only container root, a read only source mount, a writable per-run `/work`, and the configured CPU and memory limits. Use an image that has the project's build tools. Runs are synchronous; use a separate terminal for `status` during a long run.
+The research image must be pinned in `.ctfos/engine.toml`. Commands run in Docker with `--network none`, a read only container root, a read only source mount, a writable per-run `/work`, and the configured CPU and memory limits. Use an image that has the project's build tools. Runs are synchronous; use a separate terminal for `status` during a long run.
 
 ```sh
 ctfos --root /path/to/workspace research run libfoo --timeout 3600 -- sh -c 'cp -a /source/. /work/src && cd /work/src && make && make test'
@@ -103,4 +103,74 @@ CTF 상태 모델에 결합되어 있어 연구 기록에는 동일한 JSONL 형
 | 하드웨어 | 호스트 12 논리 CPU, RAM 30.96 GiB, RTX 4060 Ti 8188 MiB 인식, KVM 사용 가능. 컨테이너 GPU, 혼합 부하, 장시간 부하 미검증 |
 
 Codex 네이티브 Live 스레드 재개, 자동으로 계속되는 작업, Docker GPU 할당,
-durable background supervisor 연결, 강제 종료 뒤 컨테이너 복구는 미완료입니다.
+durable background supervisor 연결은 미완료입니다. 아래 절차에서 CLI 강제 종료 뒤 컨테이너 정리를 검증했습니다.
+
+## 운영 설정 및 장시간 실행
+
+`[research]`의 `image`와 `image_digest`는 `[runtime]`과 별개입니다.
+이전 버전에서 연구 작업에 `[runtime]` pin을 사용했다면, 같은 이미지를 계속 쓸 경우
+그 이름을 `[research].image`에도 지정하고 연구 pin을 새로 생성하십시오.
+
+```sh
+ctfos init
+ctfos research pin-image
+ctfos research doctor
+ctfos doctor
+```
+
+연구 doctor는 Docker에서 로컬 이미지와 pin 일치를 확인합니다.
+`ctfos doctor`는 기존 CTF managed capability 기준을 적용합니다.
+새 로그인에서 `id -nG`와 `docker info`를 실행한 뒤, Herdr 새 pane에서도 같은
+명령을 실행해 확인하십시오. Docker 그룹 변경 이전에 실행한 Herdr 서버의 pane은
+기존 그룹을 상속할 수 있습니다.
+
+```sh
+# 전용 로그 경로를 준비한 뒤 실행
+nohup ctfos research run libfoo --timeout 3600 -- make -C /work check \
+  > libfoo-run.json 2>&1 < /dev/null &
+ctfos research status libfoo
+ctfos research stop libfoo RUN_ID
+ctfos research recover libfoo
+ctfos research verify libfoo
+```
+
+빌드가 소스를 쓰는 경우 먼저 `/source`에서 `/work`로 복사합니다.
+`stop`은 실행 기록에 연결된 컨테이너를 제거합니다. 종료한 실행 프로세스의 기록이
+`running`이면 Docker 접근이 가능한 터미널에서 `recover`를 실행합니다.
+같은 워크스페이스에서 연구 실행 슬롯을 하나만 허용하고, 복구가 필요한 기록이 있으면
+새 실행을 차단합니다. 기존 CTF background supervisor는 challenge scope,
+broker와 durable lease에 결합되어 있습니다. 현재 연구 경로는 파일 잠금을 재사용하며
+독립된 워크스페이스와 CTF 작업 사이에는 자원 예산을 공유하지 않습니다.
+
+### 대화와 토큰 기록
+
+현재 대화는 각 질의에서 최신 프로젝트 자료와 해당 대화의 최근 응답을 다시 읽습니다.
+독립 대화는 프로젝트 공통 자료를 공유하고 다른 대화의 응답은 포함하지 않습니다.
+상태와 정확한 입력의 해시를 자체 저장하므로 Codex thread 없이 재개할 수 있습니다.
+반면 오래된 항목은 발췌에서 빠지고 공통 자료는 질의마다 다시 전송됩니다.
+필요한 옛 근거는 연구 노트에 다시 요약하거나 그 질의에서 직접 인용하십시오.
+Native Codex resume은 동일 스레드에서 과거 대화에 이어서 작업할 수 있으나, 프로젝트의
+변경 사항과 증거를 최신 상태로 반영하려면 입력을 별도로 갱신해야 합니다.
+네이티브 resume과의 통제된 토큰 비교는 미실시입니다.
+
+한 실제 GPT-6 Sol 질의는 입력 컨텍스트 1,329바이트에서 입력 8,129,
+캐시 입력 0, 출력 360, 추론 출력 162 토큰을 보고했습니다.
+`dialogues`에서 질의별 `context_bytes`와 `token_usage`를 볼 수 있습니다.
+CLI는 결제 금액을 보고하지 않으므로 기록은 토큰 사용량입니다.
+
+### 운영 검증 결과
+
+- 새 로컬 사용자 프로세스에서 Docker 그룹이 적용됐습니다. localhost SSH는 연결이
+  거부됐으며 신규 Herdr pane 및 SSH 로그아웃 후의 동작은 미검증입니다.
+- pin한 Ubuntu 이미지에서 `nohup` 실행, `stop`, CLI 강제 종료 후 `recover`를
+  검증했습니다. 두 실행 모두 로그가 보존되었고 SHA-256 검증이 통과했습니다.
+  컨테이너 ID가 기록되기 전의 강제 종료는 미검증입니다.
+- Ryzen 5 7500F의 논리 CPU 12개를 사용한 12초 OpenSSL SHA-256 측정에서
+  Tctl은 41.1°C에서 관측 최고 56.8°C까지 상승했습니다. 별도 8 GiB 메모리
+  시험은 10.41초 완료됐고 호스트 OOM 카운터는 0을 유지했습니다.
+- 915 GiB 파일시스템에서 822 GiB가 사용 가능했습니다. 64 MiB direct write
+  시험은 1,882 MiB/s를 기록했습니다. RTX 4060 Ti는 8,188 MiB 및 유휴 38°C로
+  인식됐습니다.
+- 이 짧은 시험은 장시간 최대 부하, GPU 연산과 혼합 부하, thermal throttling,
+  부하 중 SSH 응답성을 검증하지 않습니다. 장시간 예산은 확정하지 않았으며,
+  기존 CPU/RAM 설정과 연구 실행 한 슬롯을 초기 운영값으로 유지합니다.
