@@ -105,7 +105,7 @@ from ctf_os.storage import (
 )
 from ctf_os.store import StateStore, StateStoreError
 from ctf_os.store.atomic import atomic_write_text, strict_json_loads
-from ctf_os import research
+from ctf_os.engine import research
 from ctf_os.terminal import terminal_safe
 
 

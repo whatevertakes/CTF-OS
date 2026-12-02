@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from ctf_os.config import EngineConfig
-from ctf_os.research import ResearchError, close, create, inventory, run, status, update, verify
+from ctf_os.engine.research import ResearchError, close, create, inventory, run, status, update, verify
 
 
 class ResearchTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class ResearchTests(unittest.TestCase):
         create(self.config, "sample", self.source, "v1.0.0")
         config = replace(self.config, runtime=replace(self.config.runtime,
                          image_digest="sha256:" + "a" * 64))
-        with patch("ctf_os.research.subprocess.run") as call:
+        with patch("ctf_os.engine.research.subprocess.run") as call:
             call.return_value.returncode = 0
             record = run(config, "sample", ["sh", "-c", "true"], 10)
         argv = call.call_args.args[0]
