@@ -183,7 +183,7 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         state["runs"].append(record)
         _save(directory, state)
     source = state["source"]
-    cidfile = run_dir / "container.id"
+    cidfile = directory / f".container-{run_id}.id"
     argv = ["docker", "run", "--rm", "--cidfile", str(cidfile), "--network", "none", "--cpus",
             str(config.resources.tool_cpu_budget), "--memory",
             f"{config.resources.tool_memory_gib}g", "--pids-limit", "512",
@@ -207,9 +207,13 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         if cidfile.exists():
             container_id = cidfile.read_text(encoding="ascii").strip()
             if re.fullmatch(r"[a-f0-9]{64}", container_id):
-                subprocess.run(["docker", "rm", "-f", container_id],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                               timeout=15, check=False)
+                try:
+                    subprocess.run(["docker", "rm", "-f", container_id],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   timeout=15, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        cidfile.unlink(missing_ok=True)
         for path in (output, error):
             path.touch(exist_ok=True)
         with FileLock(directory / ".lock"):
