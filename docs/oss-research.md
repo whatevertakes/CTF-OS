@@ -179,3 +179,62 @@ CLI는 결제 금액을 보고하지 않으므로 기록은 토큰 사용량입�
 - 이 짧은 시험은 장시간 최대 부하, GPU 연산과 혼합 부하, thermal throttling,
   부하 중 SSH 응답성을 검증하지 않습니다. 장시간 예산은 확정하지 않았으며,
   기존 CPU/RAM 설정과 연구 실행 한 슬롯을 초기 운영값으로 유지합니다.
+
+## 최종 운영 수용 판정
+
+| 검증 항목 | 판정 | 근거와 범위 |
+|---|---|---|
+| Tailscale SSH 설정 | PASS | Tailscale이 Running이고 서버의 RunSSH가 true였습니다. localhost OpenSSH는 검증 기준에 포함하지 않습니다. |
+| 신규 로컬 Herdr 그룹 | PASS | 로그인 그룹을 갱신한 별도 Herdr 서버의 신규 pane 셸에 Docker GID 984가 포함됐습니다. |
+| 외부 Tailscale SSH 로그인, 원격 Herdr, 연결 종료 | UNVERIFIED | 호스트 자체에서 자신의 tailnet 주소로 시도한 연결은 거부됐습니다. 별도 tailnet 클라이언트에서 아래 절차를 실행해야 합니다. |
+| 컨테이너 ID 기록 전 종료 | PASS | Docker에 요청을 보내기 전 클라이언트를 멈춘 fixture에서 CLI 강제 종료 후 `recover`가 interrupted를 기록했습니다. |
+| Docker 생성 요청 이후부터 ID 기록 전까지 | UNVERIFIED | 실제 데몬 생성 요청이 진행 중인 좁은 구간은 재현하지 못했습니다. ID 없이 생성된 컨테이너 정리도 미검증입니다. |
+| ID 기록 후 종료 및 반복 복구 | PASS | CLI 강제 종료 뒤 기록된 컨테이너가 제거되고 출력 해시 검증이 통과했습니다. 추가 복구 호출은 상태 파일 바이트를 바꾸지 않습니다. |
+| 워크스페이스 내부 중복 실행 | PASS | 동일 워크스페이스에서 한 작업이 실행 중이면 두 번째 작업이 거부됩니다. |
+| 호스트 전체 자원 충돌 방지 | FAIL | 두 워크스페이스에서 실제 Docker 작업이 동시에 시작됐습니다. CTF의 lease 경로도 작업공간별이며 연구 실행은 그 lease에 등록되지 않습니다. |
+| 장시간 세션의 기록 보존 | PASS | 40개 대화 응답과 22개 노트 fixture에서 오래된 근거는 원장에 남고 최근 답변은 모델 입력에 남았습니다. |
+| 오래된 중요 근거의 자동 컨텍스트 포함 | FAIL | 22개 노트 중 첫 번째 근거가 발췌에서 빠졌습니다. 필요할 때 원장을 조회해 근거 ID와 함께 다시 인용하십시오. |
+| GPU 전송·짧은 혼합 부하 | PASS | GPU 단독 및 CPU·RAM·GPU·NVMe 혼합 smoke가 종료됐고 GPU 메모리 사용량이 기준 수준으로 돌아왔습니다. |
+| 장시간 최대 지속 운용, throttling, 부하 중 SSH 응답성 | UNVERIFIED | 짧은 smoke 결과로 장시간 최대 예산을 결정할 수 없습니다. |
+
+별도 8초 OpenSSL SHA-256 시험에서 12개 논리 CPU의 평균 비유휴 비율은
+99.67%였고, 중간 단일 샘플의 평균 클럭은 4,230 MHz 및 Tctl 58.9°C였습니다.
+GPU 시험은 두 개의 256 MiB 버퍼 사이에서 8초간 CUDA 장치 내 복사를 실행했습니다.
+단독과 혼합 모두 113.5 GiB/s, 샘플 최고 GPU 사용률 100%, VRAM 642 MiB,
+47°C, 66.46 W, SM 클럭 2,775 MHz였습니다. 혼합 시험은 OpenSSL SHA-256
+6개 프로세스, 4 GiB 메모리 부하, fio 128 MiB direct write를 함께 시작했습니다.
+CPU Tctl의 관측 최고는 69.6°C, 스토리지 시험은 2,098 MiB/s였습니다.
+호스트 OOM 카운터는 0을 유지했고 종료 후 GPU는 2 MiB, 40°C, 7.72 W를 보고했습니다.
+Swap 사용량은 0이었습니다. GPU 전송 측정은 장시간 GPU 산술 커널 적격성을 입증하지 않습니다.
+
+이 호스트에서 CTF 작업과 연구 작업을 각각 CPU 8개·RAM 18 GiB 한도로 실행하면
+합계 상한이 CPU 16개·RAM 36 GiB로 호스트의 12 논리 CPU 및 약 31 GiB를 초과합니다.
+최대 지속 예산이 검증되기 전에는 높은 부하가 예상되는 작업을 순서대로 실행하십시오.
+CTF supervisor와 durable lease를 연구에 연결하려면 challenge scope 및 컨테이너의
+launch receipt를 연구 작업 모델에 연결해야 합니다. 이번 수용 시험에서는 기존 구조를 유지했습니다.
+
+### 외부 클라이언트에서 확인할 명령
+
+별도 tailnet 장치에서 팀에 등록된 호스트 이름으로 로그인합니다.
+`ACCEPTANCE`에는 pin이 준비된 disposable 연구 프로젝트 ID를 넣습니다.
+
+```sh
+ssh choijiwng@TAILNET_HOST
+id -nG
+docker info --format '{{.ServerVersion}}'
+cd ~/Projects/wt-research-engine
+herdr --session wt-acceptance-client
+```
+
+새 Herdr pane에서 `id -nG`와 `docker info`를 반복합니다. SSH 세션에서
+다음 작업을 시작하고 연결을 종료합니다. 별도 클라이언트에서 재접속해
+`running` 또는 타임아웃 안에 `passed`로 전이했는지 확인합니다.
+
+```sh
+nohup .venv/bin/ctfos research run ACCEPTANCE --timeout 120 -- /bin/sh -c 'echo start; sleep 60; echo done' \
+  > /tmp/wt-acceptance-run.json 2>&1 < /dev/null &
+exit
+# 새 SSH 연결에서 저장소로 이동한 뒤
+.venv/bin/ctfos research status ACCEPTANCE
+.venv/bin/ctfos research verify ACCEPTANCE
+```
