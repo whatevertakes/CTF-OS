@@ -14,7 +14,7 @@ from pathlib import Path
 from ctf_os.config import EngineConfig
 from ctf_os.models import utc_now
 from ctf_os.store.atomic import atomic_write_json, read_json
-from ctf_os.store.locks import FileLock
+from ctf_os.store.locks import FileLock, LockTimeout
 
 
 class ResearchError(ValueError):
@@ -134,6 +134,38 @@ def _process_start(pid: int) -> str | None:
         return None
 
 
+def _remove_container(cidfile: Path) -> None:
+    if not cidfile.exists():
+        return
+    container_id = cidfile.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", container_id):
+        raise ResearchError("invalid research container ID")
+    result = subprocess.run(
+        ["docker", "rm", "-f", container_id], capture_output=True, text=True,
+        timeout=15, check=False,
+    )
+    if result.returncode and "No such container:" not in result.stderr:
+        raise ResearchError("could not confirm research container removal")
+    cidfile.unlink(missing_ok=True)
+
+
+def stop(config: EngineConfig, name: str, run_id: str) -> dict:
+    directory = _directory(config, name)
+    with FileLock(directory / ".lock") as lock:
+        lock.acquire()
+        state = _load(directory)
+        run = next((item for item in state["runs"] if item["id"] == run_id), None)
+        if run is None or run["status"] != "running":
+            raise ResearchError("run is not active")
+        cidfile = directory / f".container-{run_id}.id"
+        if not cidfile.is_file():
+            raise ResearchError("container ID not published; retry after launch")
+        _remove_container(cidfile)
+        run["stop_requested"] = True
+        _save(directory, state)
+        return run
+
+
 def recover(config: EngineConfig, name: str) -> dict:
     directory = _directory(config, name)
     with FileLock(directory / ".lock") as lock:
@@ -144,6 +176,7 @@ def recover(config: EngineConfig, name: str) -> dict:
                 continue
             if record.get("owner_start") is None or _process_start(record["owner_pid"]) == record["owner_start"]:
                 raise ResearchError("run owner is active or cannot be safely identified")
+            _remove_container(directory / f'.container-{record["id"]}.id')
             run_dir = directory / "runs" / record["id"]
             for stream in ("stdout", "stderr"):
                 path = run_dir / f"{stream}.bin"
@@ -197,6 +230,18 @@ def _hash_file(path: Path) -> str:
 
 
 def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> dict:
+    try:
+        with FileLock(config.state_root / "research" / ".execution.lock", timeout=0) as lock:
+            lock.acquire()
+            for state_file in (config.state_root / "research").glob("*/state.json"):
+                if any(item["status"] == "running" for item in _load(state_file.parent)["runs"]):
+                    raise ResearchError("a research run is active or needs recovery")
+            return _run_locked(config, name, command, timeout)
+    except LockTimeout as exc:
+        raise ResearchError("another research run owns the workspace execution slot") from exc
+
+
+def _run_locked(config: EngineConfig, name: str, command: list[str], timeout: int) -> dict:
     if not command or timeout < 1 or timeout > 86400:
         raise ResearchError("command and timeout (1..86400 seconds) required")
     if not config.research_image_digest:
@@ -240,22 +285,15 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         exit_code, outcome = None, "interrupted"
         raise
     finally:
-        if cidfile.exists():
-            container_id = cidfile.read_text(encoding="ascii").strip()
-            if re.fullmatch(r"[a-f0-9]{64}", container_id):
-                try:
-                    subprocess.run(["docker", "rm", "-f", container_id],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=15, check=False)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-        cidfile.unlink(missing_ok=True)
         for path in (output, error):
             path.touch(exist_ok=True)
         with FileLock(directory / ".lock") as lock:
             lock.acquire()
             state = _load(directory)
+            _remove_container(cidfile)
             record = next(r for r in state["runs"] if r["id"] == run_id)
+            if record.get("stop_requested") and outcome != "passed":
+                outcome = "interrupted"
             record.update(status=outcome, exit_code=exit_code, finished_at=utc_now(),
                           stdout=str(output), stderr=str(error),
                           stdout_sha256=_hash_file(output), stderr_sha256=_hash_file(error),

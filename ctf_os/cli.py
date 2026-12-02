@@ -881,6 +881,9 @@ def build_parser() -> argparse.ArgumentParser:
     research_run.add_argument("argv", nargs=argparse.REMAINDER)
     research_inventory = research_commands.add_parser("inventory")
     research_inventory.add_argument("name")
+    research_stop = research_commands.add_parser("stop")
+    research_stop.add_argument("name")
+    research_stop.add_argument("run_id")
     research_recover = research_commands.add_parser("recover")
     research_recover.add_argument("name")
     research_verify = research_commands.add_parser("verify")
@@ -2165,6 +2168,8 @@ def main(
                 value = research.status(config, args.name)
             elif action == "verify":
                 value = research.verify(config, args.name)
+            elif action == "stop":
+                value = research.stop(config, args.name, args.run_id)
             elif action == "recover":
                 value = research.recover(config, args.name)
             elif action == "inventory":
