@@ -329,3 +329,53 @@ ctfos research verify libfoo
 증분은 0이었습니다. 종료 후 VRAM은 2 MiB로 돌아왔고 커널 오류 조회에
 출력은 없었습니다. 시험 중단 기준은 CPU 80°C, GPU 75°C, 가용 RAM
 4 GiB 미만 또는 OOM 증가였습니다. 기존 운영 상한을 유지합니다.
+
+## Phase 2 종료 설정 · 개인 서버 최대 활용
+
+이 절의 값이 위 운영 수용 시험 당시의 CPU 8개·RAM 18 GiB 상한을 대체합니다.
+연구 실행은 호스트 논리 CPU 전체와 `MemTotal - 2 GiB`를 동일 계정의 워크스페이스
+공통 예산으로 사용합니다. 이 서버의 적용값은 **CPU 12개 분량, RAM 29,654 MiB
+(약 29.0 GiB), RTX 4060 Ti 한 장**입니다.
+
+옵션을 생략하면 남은 CPU 예산과 현재 할당 가능한 RAM을 한 작업에 예약합니다.
+RAM은 남은 예약량과 `MemAvailable - 2 GiB` 중 작은 값입니다. 확인용 기본
+실행에서 CPU 12개 분량, RAM 27,725 MiB, swap 0이 컨테이너에 설정됐습니다.
+병렬 실행을 계획한다면 프로젝트 이름 앞에 각 작업의 `--cpus`, `--memory-gib`를
+지정하십시오. 기존 `[resources].tool_cpu_budget`과 `tool_memory_gib`는
+연구 실행의 상한으로 사용하지 않습니다.
+
+```sh
+ctfos research resources
+ctfos research run libfoo -- /bin/true
+ctfos research run --gpu libfoo -- nvidia-smi
+ctfos research run --cpus 6 --memory-gib 12 libfoo -- /bin/sh -c 'YOUR_LOCAL_COMMAND'
+ctfos research run --cpus 6 --memory-gib 12 libfoo --timeout 7200 -- /bin/sh -c 'OTHER_LOCAL_COMMAND'
+ctfos research status libfoo
+ctfos research stop libfoo RUN_ID
+ctfos research recover libfoo
+ctfos research verify libfoo
+```
+
+두 작업을 병렬로 실행하려면 별도 터미널에서 시작합니다. 같은 프로젝트에서도
+예약 합계가 한도 안이면 실행할 수 있습니다. 한도 초과 요청은 즉시 거부합니다.
+작업 명령의 실행 시간은 기본적으로 무제한이며, 필요할 때만 초 단위
+`--timeout`을 지정합니다. Docker 생성과 정리 요청에는 별도의 짧은 제한 시간이
+있습니다. 모델 호출과 provider limiter는 로컬 연산 예약을 사용하지 않습니다.
+다른 Linux 계정이나 엔진 외부 프로세스와는 자원 예약을 공유하지 않습니다.
+
+### Docker GPU
+
+기존 Docker의 GPU 공급업체 탐지 오류는 NVIDIA Container Toolkit 1.20.2-1
+설치와 `nvidia-cdi-refresh.service`로 CDI 목록을 생성해 해결했습니다.
+Docker 데몬을 재시작할 필요는 없었습니다. `--gpu`는 CDI 장치
+`nvidia.com/gpu=0`를 사용하며 한 연구 작업이 GPU 전체를 예약합니다.
+별도 연산 또는 VRAM 할당 제한을 설정하지 않습니다. 실제 pinned Ubuntu
+컨테이너의 `nvidia-smi`에서 RTX 4060 Ti와 8,188 MiB를 확인했습니다.
+재설치 절차는 [NVIDIA Toolkit 설치 가이드](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)와
+[CDI 가이드](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html)를 참고합니다.
+
+같은 프로젝트에서 CPU 6개·RAM 12 GiB 작업 두 개가 동시에 시작됐고, GPU 예약
+하나를 포함한 합산 예약은 CPU 12개·RAM 24 GiB였습니다. 추가 요청은 거부됐고
+종료 후 예약은 모두 반환됐습니다. 기본 무제한 설정과 별도 1초 시간 제한,
+GPU 실행의 출력 해시를 확인했습니다. 이전 하드웨어 부하 및 SSH 검증은
+이번 변경의 시험에서 반복하지 않았습니다.
