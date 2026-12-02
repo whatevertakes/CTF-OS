@@ -853,6 +853,8 @@ def build_parser() -> argparse.ArgumentParser:
     research_ask = research_commands.add_parser("ask", help="one advisory Codex turn")
     research_ask.add_argument("name")
     research_ask.add_argument("--effort", choices=[e.value for e in ReasoningEffort])
+    research_commands.add_parser("pin-image", help="pin the local research image")
+    research_commands.add_parser("doctor", help="check local research runtime readiness")
     dialogue = research_commands.add_parser("dialogue", help="open or resume research conversation")
     dialogue.add_argument("name")
     dialogue.add_argument("session")
@@ -2098,6 +2100,29 @@ def main(
         config = load_config(workspace)
         if args.command == "research":
             action = args.research_command
+            if action == "pin-image":
+                if not config.config_path.is_file():
+                    raise CLIError("run ctfos init first")
+                image = inspect_local_image(config.research_image)
+                if not image_status_is_usable(image):
+                    raise CLIError(f"research image unavailable: {image.get('error')}")
+                current = config.config_path.read_text(encoding="utf-8")
+                updated = set_runtime_image_digest(current, str(image["id"]), section="research")
+                if current != updated:
+                    atomic_write_text(config.config_path, updated, mode=0o600)
+                print(image["id"])
+                return 0
+            if action == "doctor":
+                image = inspect_local_image(config.research_image)
+                pinned = bool(config.research_image_digest) and (
+                    image_status_is_usable(image) and image.get("id") == config.research_image_digest
+                )
+                print(json.dumps({
+                    "ok": pinned, "image": config.research_image,
+                    "configured_digest": config.research_image_digest,
+                    "local_image": image, "check": "local image pin",
+                }, ensure_ascii=False, indent=2))
+                return 0 if pinned else 2
             if action == "ask":
                 research.status(config, args.name)
                 prompt = sys.stdin.read(8193)

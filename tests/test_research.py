@@ -35,8 +35,7 @@ class ResearchTests(unittest.TestCase):
 
     def test_run_evidence_and_tamper(self):
         create(self.config, "sample", self.source, "v1.0.0")
-        config = replace(self.config, runtime=replace(self.config.runtime,
-                         image_digest="sha256:" + "a" * 64))
+        config = replace(self.config, research_image_digest="sha256:" + "a" * 64)
         with patch("ctf_os.engine.research.subprocess.run") as call:
             call.return_value.returncode = 0
             record = run(config, "sample", ["sh", "-c", "true"], 10)

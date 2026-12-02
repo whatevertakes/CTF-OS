@@ -95,6 +95,8 @@ class EngineConfig:
     runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
 
     research_model: str = "gpt-6-sol"
+    research_image: str = "ubuntu:24.04"
+    research_image_digest: str | None = None
 
     @property
     def state_root(self) -> Path:
@@ -295,11 +297,18 @@ def load_config(workspace_root: Path) -> EngineConfig:
         research_values = _section(document, "research")
         research_model = research_values.get("model", config.research_model)
         if (
-            set(research_values) - {"model"}
+            set(research_values) - {"model", "image", "image_digest"}
             or not isinstance(research_model, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", research_model)
         ):
-            raise ConfigError("[research] accepts only a valid model ID in model")
+            raise ConfigError("invalid [research] keys or model ID")
+        try:
+            research_image = validate_image_name(research_values.get("image", config.research_image))
+            research_digest = research_values.get("image_digest")
+            if research_digest is not None:
+                research_digest = validate_image_digest(research_digest)
+        except (ImageReferenceError, TypeError) as error:
+            raise ConfigError(f"invalid [research] image configuration: {error}") from error
 
         model_values = _known_values(
             _section(document, "models"), config.models, "models"
@@ -326,6 +335,8 @@ def load_config(workspace_root: Path) -> EngineConfig:
             config = replace(
                 config,
                 research_model=research_model,
+                research_image=research_image,
+                research_image_digest=research_digest,
                 models=replace(config.models, **model_values),
                 resources=replace(config.resources, **resource_values),
                 runtime=replace(config.runtime, **runtime_values),
@@ -370,6 +381,7 @@ worker_effort = "max"
 
 [research]
 model = "gpt-6-sol"
+image = "ubuntu:24.04"
 
 [resources]
 worker_slots_per_challenge = 3
@@ -433,8 +445,12 @@ _IMAGE_DIGEST_ASSIGNMENT = re.compile(r"^\s*image_digest\s*=")
 _IMAGE_ASSIGNMENT = re.compile(r"^\s*image\s*=")
 
 
-def set_runtime_image_digest(text: str, image_digest: str) -> str:
-    """Replace or insert only ``[runtime].image_digest`` in valid TOML text."""
+def set_runtime_image_digest(
+    text: str, image_digest: str, *, section: str = "runtime",
+) -> str:
+    """Replace or insert the selected image pin in valid TOML text."""
+    if section not in {"runtime", "research"}:
+        raise ValueError("unsupported image pin section")
 
     digest = validate_image_digest(image_digest)
     try:
@@ -455,7 +471,7 @@ def set_runtime_image_digest(text: str, image_digest: str) -> str:
         if runtime_start is not None:
             runtime_end = index
             break
-        if header.group(1) == "runtime":
+        if header.group(1) == section:
             runtime_start = index
 
     assignment = f'image_digest = "{digest}"{newline}'
@@ -464,7 +480,7 @@ def set_runtime_image_digest(text: str, image_digest: str) -> str:
             lines[-1] += newline
         if lines and lines[-1].strip():
             lines.append(newline)
-        lines.extend((f"[runtime]{newline}", assignment))
+        lines.extend((f"[{section}]{newline}", assignment))
     else:
         digest_index: int | None = None
         image_index: int | None = None
@@ -492,7 +508,7 @@ def set_runtime_image_digest(text: str, image_digest: str) -> str:
         updated_document = tomllib.loads(updated)
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"updated engine.toml is invalid: {error}") from error
-    runtime = updated_document.get("runtime", {})
+    runtime = updated_document.get(section, {})
     if not isinstance(runtime, dict) or runtime.get("image_digest") != digest:
-        raise ConfigError("updated engine.toml did not retain runtime.image_digest")
+        raise ConfigError(f"updated engine.toml did not retain {section}.image_digest")
     return updated

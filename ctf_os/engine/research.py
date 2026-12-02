@@ -199,8 +199,8 @@ def _hash_file(path: Path) -> str:
 def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> dict:
     if not command or timeout < 1 or timeout > 86400:
         raise ResearchError("command and timeout (1..86400 seconds) required")
-    if not config.runtime.image_digest:
-        raise ResearchError("pin runtime.image_digest before running research")
+    if not config.research_image_digest:
+        raise ResearchError("pin research.image_digest before running research")
     directory = _directory(config, name)
     run_id = uuid.uuid4().hex[:12]
     run_dir = directory / "runs" / run_id
@@ -213,7 +213,7 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
         record = {"id": run_id, "status": "running", "command": command,
                   "started_at": utc_now(), "owner_pid": os.getpid(),
                   "owner_start": _process_start(os.getpid()),
-                  "image": config.runtime.image_digest,
+                  "image": config.research_image_digest,
                   "timeout_seconds": timeout}
         state["runs"].append(record)
         _save(directory, state)
@@ -225,7 +225,7 @@ def run(config: EngineConfig, name: str, command: list[str], timeout: int) -> di
             f"{config.resources.tool_memory_gib}g", "--pids-limit", "512",
             "--read-only", "--mount", f"type=bind,src={source},dst=/source,readonly",
             "--mount", f"type=bind,src={run_dir / 'work'},dst=/work", "-w", "/work",
-            config.runtime.image_digest, *command]
+            config.research_image_digest, *command]
     output = run_dir / "stdout.bin"
     error = run_dir / "stderr.bin"
     try:
